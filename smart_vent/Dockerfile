@@ -40,8 +40,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 RUN apk upgrade --no-cache \
     && apk add --no-cache --upgrade \
         "jq>=1.8.2-r0" \
-        "libcrypto3>=3.5.9-r1" \
-        "libssl3>=3.5.9-r1" \
+        "libcrypto3>=3.5.10-r0" \
+        "libssl3>=3.5.10-r0" \
         "libexpat>=2.8.5-r0" \
         "krb5-libs>=1.22.3-r0" \
         "bind-libs>=9.20.29-r0" \
@@ -50,7 +50,13 @@ RUN apk upgrade --no-cache \
         "libcurl>=8.22.0-r0" \
         "libuuid>=2.42.3-r1" \
         "nghttp2-libs>=1.70.0-r0" \
-        "libxml2>=2.13.9-r3"
+        "libxml2>=2.13.9-r3" \
+        "busybox>=1.37.0-r32" \
+        "busybox-binsh>=1.37.0-r32" \
+        "ssl_client>=1.37.0-r32" \
+        "apk-tools>=3.0.11-r0" \
+        "libapk>=3.0.11-r0" \
+        "libffi>=3.8.2-r0"
 
 # On that last floor, and the trap it encodes. libuuid is a SUBPACKAGE of
 # util-linux, and Alpine's security database records fixes against the ORIGIN
