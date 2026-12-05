@@ -1089,7 +1089,7 @@ function ThermostatCard({
                 {form.min_setpoint}–{form.max_setpoint}
                 {unitLabel}
               </strong>{" "}
-              envelope while you are away starts a real cycle — so it appears in Cycle History and
+              envelope while you are away starts a real cycle — so it appears on the Cycles tab and
               the event log, and short-cycle protection applies as usual. Every other room&apos;s
               vent stays open to share the conditioned air, closing only once that room comes within
               its deadband of the opposite limit. Turn off to fall back to holding the whole house

@@ -85,7 +85,7 @@ class VentController:
             await self._ha.close_cover(vent.entity_id)
 
     async def _log_vent_error(self, vent: RoomVent, direction: str, exc: Exception) -> None:
-        """Surface a vent service-call failure to the UI Live Feed.
+        """Surface a vent service-call failure to the UI Events feed.
 
         Vent failures never abort a cycle — they're logged here and the engine
         moves on to the next vent. Misconfigured control_method on a single

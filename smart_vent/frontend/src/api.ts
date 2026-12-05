@@ -519,27 +519,118 @@ export const deleteThermostat = (entity_id: string) =>
 export interface LogRetentionSettings {
   /** Days of event_log history kept before the purge deletes it. */
   event_log_retention_days: number;
-  /** Display window (days) for the Cycle History tab. Deletes nothing (#617). */
+  /** Display window (days) for the Cycles tab. Deletes nothing (#617). */
   cycle_log_retention_days: number;
   /** Days of cycle_logs — and therefore of every metric — kept. 0 = forever (#617). */
   metrics_retention_days: number;
 }
 
-export interface EventLogParams {
-  limit?: number;
-  offset?: number;
+export interface EventLogFilters {
+  /** One category (legacy) — `categories` takes a list. */
   category?: string;
-  since?: string;
-  until?: string;
+  categories?: string[];
   levels?: string[];
+  /** Message text to search for (case-insensitive). */
+  q?: string;
+  thermostats?: string[];
+  rooms?: string[];
 }
 
-export interface CycleLogParams {
+export interface EventLogParams extends EventLogFilters {
   limit?: number;
   offset?: number;
   since?: string;
   until?: string;
 }
+
+export interface CycleLogFilters {
+  modes?: string[];
+  outcomes?: string[];
+  thermostats?: string[];
+  rooms?: string[];
+}
+
+export interface CycleLogParams extends CycleLogFilters {
+  limit?: number;
+  offset?: number;
+  since?: string;
+  until?: string;
+}
+
+/** One value of a Logs-page filter, with how many rows carry it that day. */
+export interface LogFacetValue {
+  value: string;
+  label: string;
+  count: number;
+}
+
+/** A house-local day range for the Logs page day strip (`YYYY-MM-DD`). */
+export interface LogSummaryRange {
+  start?: string;
+  end?: string;
+  /** The day whose facets to return. */
+  day?: string;
+}
+
+export interface EventLogDay {
+  date: string;
+  /** Events matching the filters. */
+  total: number;
+  info: number;
+  warning: number;
+  error: number;
+  /** Events that day, unfiltered. */
+  all: number;
+}
+
+export interface EventLogSummary {
+  start: string;
+  end: string;
+  day: string;
+  days: EventLogDay[];
+  facets: Record<"level" | "category" | "thermostat" | "room", LogFacetValue[]>;
+}
+
+export interface CycleLogDay {
+  date: string;
+  total: number;
+  run_seconds: number;
+  all: number;
+}
+
+export interface CycleLogSummary {
+  start: string;
+  end: string;
+  day: string;
+  days: CycleLogDay[];
+  facets: Record<"mode" | "outcome" | "thermostat" | "room", LogFacetValue[]>;
+}
+
+const setList = (p: URLSearchParams, key: string, values?: string[]) => {
+  if (values?.length) p.set(key, values.join(","));
+};
+
+const eventFilterParams = (p: URLSearchParams, f: EventLogFilters) => {
+  const categories = [...(f.categories ?? []), ...(f.category ? [f.category] : [])];
+  setList(p, "category", categories);
+  setList(p, "level", f.levels);
+  if (f.q?.trim()) p.set("q", f.q.trim());
+  setList(p, "thermostat", f.thermostats);
+  setList(p, "room", f.rooms);
+};
+
+const cycleFilterParams = (p: URLSearchParams, f: CycleLogFilters) => {
+  setList(p, "mode", f.modes);
+  setList(p, "outcome", f.outcomes);
+  setList(p, "thermostat", f.thermostats);
+  setList(p, "room", f.rooms);
+};
+
+const rangeParams = (p: URLSearchParams, r: LogSummaryRange) => {
+  if (r.start) p.set("start", r.start);
+  if (r.end) p.set("end", r.end);
+  if (r.day) p.set("day", r.day);
+};
 
 export const getStatus = () => api<ZoneStatus[]>("/api/status");
 
@@ -549,7 +640,15 @@ export const getLogs = (params: CycleLogParams = {}) => {
   if (params.offset != null) p.set("offset", String(params.offset));
   if (params.since) p.set("since", params.since);
   if (params.until) p.set("until", params.until);
+  cycleFilterParams(p, params);
   return api<CycleLog[]>(`/api/logs?${p}`);
+};
+
+export const getCycleLogSummary = (range: LogSummaryRange, filters: CycleLogFilters = {}) => {
+  const p = new URLSearchParams();
+  rangeParams(p, range);
+  cycleFilterParams(p, filters);
+  return api<CycleLogSummary>(`/api/logs/summary?${p}`);
 };
 
 export const getCycleDetail = (cycleId: string) =>
@@ -568,11 +667,17 @@ export const getEventLogs = (params: EventLogParams = {}) => {
   const p = new URLSearchParams();
   if (params.limit != null) p.set("limit", String(params.limit));
   if (params.offset != null) p.set("offset", String(params.offset));
-  if (params.category) p.set("category", params.category);
   if (params.since) p.set("since", params.since);
   if (params.until) p.set("until", params.until);
-  if (params.levels?.length) p.set("level", params.levels.join(","));
+  eventFilterParams(p, params);
   return api<EventLogEntry[]>(`/api/logs/events?${p}`);
+};
+
+export const getEventLogSummary = (range: LogSummaryRange, filters: EventLogFilters = {}) => {
+  const p = new URLSearchParams();
+  rangeParams(p, range);
+  eventFilterParams(p, filters);
+  return api<EventLogSummary>(`/api/logs/events/summary?${p}`);
 };
 
 export const clearEventLogs = () =>
@@ -984,7 +1089,7 @@ export const getMetricsEcoImpact = (entityId: string | null, range: MetricsRange
 export interface SeedDemoMetricsResult {
   seeded_cycles: number;
   eco_cycles: number;
-  // Live Feed rows seeded alongside the cycles (Logs page goldens).
+  // Events feed rows seeded alongside the cycles (Logs page goldens).
   seeded_events: number;
   thermostats: number;
   start_date: string;

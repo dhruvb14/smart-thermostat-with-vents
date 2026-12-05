@@ -1,653 +1,668 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import Logs from "./Logs";
 import * as api from "../api";
+import { TimeZoneContext, buildTimeZoneContext } from "../contexts";
+import { zonedDayBounds } from "../time";
 
 vi.mock("../api");
 
-const mockRetention = {
+// The round-2 Logs page: one HOUSE-local day at a time, picked from a strip of
+// per-day counts, under a sticky day header, with a filter sheet. The house
+// here is New York and "now" is Sat 2026-12-05 11:00 EST, while vitest's own
+// zone is Tokyo — a page that slipped back to the browser zone would bucket
+// days nine hours off and fail these.
+const NY = "America/New_York";
+const NOW = Date.UTC(2026, 11, 5, 16, 0); // Sat Dec 5 2026, 11:00 EST
+const TODAY = "2026-12-05";
+
+const retention: api.LogRetentionSettings = {
   event_log_retention_days: 7,
   cycle_log_retention_days: 30,
   metrics_retention_days: 365,
 };
 
-const mockEventLogs: api.EventLogEntry[] = [
-  {
+function evt(over: Partial<api.EventLogEntry> = {}): api.EventLogEntry {
+  return {
     id: 1,
-    timestamp: "2024-01-01T12:00:00",
-    message: "System started",
+    timestamp: "2026-12-05T15:00:00", // 10:00 AM EST
     level: "info",
     category: "system",
+    message: "System started",
     details: null,
-  },
-];
+    ...over,
+  };
+}
 
-const mockCycleLogs: api.CycleLog[] = [
-  {
+function cycle(over: Partial<api.CycleLog> = {}): api.CycleLog {
+  return {
     id: "c1",
     thermostat_entity_id: "climate.test",
-    started_at: "2024-01-01T12:00:00",
-    ended_at: "2024-01-01T13:00:00",
-    mode: "cool",
-    rooms: { r1: { name: "Living Room", target: 72, source: "schedule" } },
-  },
-];
+    started_at: "2026-12-05T15:00:00",
+    ended_at: "2026-12-05T15:30:00",
+    ended_reason: "completed",
+    mode: "cooling",
+    rooms: { r1: { name: "Bedroom", target: 70, source: "schedule" } },
+    ...over,
+  };
+}
 
-const mockCycleDetail: api.CycleDetail = {
-  cycle: mockCycleLogs[0],
-  rooms: [
-    {
-      room_id: "r1",
-      name: "Living Room",
-      source: "schedule",
-      target_temp: 72,
-      reached_at: "2024-01-01T12:30:00",
-      vent_closed_at: "2024-01-01T12:45:00",
-      temp_at_start: 78,
-      temp_at_end: 72,
-      trigger_detail: { source: "schedule", start_time: "12:00:00", end_time: "13:00:00" },
-      joined_at: "2024-01-01T12:05:00",
+/** Days of the strip, oldest first, ending today. */
+function stripDays(n = 14): string[] {
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(2026, 11, 5 - (n - 1 - i)));
+    return d.toISOString().slice(0, 10);
+  });
+}
+
+function eventSummary(over: Partial<api.EventLogSummary> = {}): api.EventLogSummary {
+  const days = stripDays();
+  return {
+    start: days[0],
+    end: TODAY,
+    day: TODAY,
+    days: days.map((date) => ({
+      date,
+      total: date === TODAY ? 1383 : 10,
+      info: date === TODAY ? 1284 : 10,
+      warning: date === TODAY ? 96 : 0,
+      error: date === TODAY ? 3 : 0,
+      all: date === TODAY ? 1383 : 10,
+    })),
+    facets: {
+      level: [
+        { value: "info", label: "Info", count: 1284 },
+        { value: "warning", label: "Warning", count: 96 },
+        { value: "error", label: "Error", count: 3 },
+      ],
+      category: [{ value: "engine", label: "engine", count: 812 }],
+      thermostat: [{ value: "climate.up", label: "Upstairs", count: 1102 }],
+      room: [{ value: "room-bed", label: "Bedroom", count: 38 }],
     },
-  ],
-  vent_events: [
-    {
-      id: 1,
-      timestamp: "2024-01-01T12:01:00",
-      entity_id: "cover.living",
-      room_id: "r1",
-      action: "open",
-      reason: "cycle start",
+    ...over,
+  };
+}
+
+function cycleSummary(): api.CycleLogSummary {
+  const days = stripDays();
+  return {
+    start: days[0],
+    end: TODAY,
+    day: TODAY,
+    days: days.map((date) => ({
+      date,
+      total: date === TODAY ? 2 : 1,
+      run_seconds: date === TODAY ? 3900 : 600,
+      all: date === TODAY ? 2 : 1,
+    })),
+    facets: {
+      mode: [{ value: "cooling", label: "Cooling", count: 2 }],
+      outcome: [{ value: "completed", label: "Completed", count: 2 }],
+      thermostat: [{ value: "climate.test", label: "Upstairs", count: 2 }],
+      room: [{ value: "r1", label: "Bedroom", count: 2 }],
     },
-  ],
-  setpoint_history: [{ id: 1, timestamp: "2024-01-01T12:00:00", setpoint: 72, reason: "schedule" }],
-};
+  };
+}
 
-const mockTempSamples: api.CycleTempSample[] = [
-  {
-    id: 1,
-    cycle_id: "c1",
-    room_id: "r1",
-    timestamp: "2024-01-01T12:00:00",
-    room_temp: 78,
-    thermostat_temp: 77,
-    setpoint: 72,
-  },
-  {
-    id: 2,
-    cycle_id: "c1",
-    room_id: "r1",
-    timestamp: "2024-01-01T12:30:00",
-    room_temp: 72,
-    thermostat_temp: 73,
-    setpoint: 72,
-  },
-];
+function renderLogs() {
+  return render(
+    <TimeZoneContext.Provider value={buildTimeZoneContext(NY)}>
+      <Logs />
+    </TimeZoneContext.Provider>
+  );
+}
 
-describe("Logs Page", () => {
+const lastEventCall = () => vi.mocked(api.getEventLogs).mock.lastCall![0]!;
+const lastCycleCall = () => vi.mocked(api.getLogs).mock.lastCall![0]!;
+
+let wsHandler: ((e: { type: string; data: unknown }) => void) | null = null;
+
+describe("Logs page (one day at a time)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.getLogs).mockResolvedValue(mockCycleLogs);
-    vi.mocked(api.getEventLogs).mockResolvedValue(mockEventLogs);
-    vi.mocked(api.getLogRetention).mockResolvedValue(mockRetention);
-    vi.mocked(api.connectWS).mockReturnValue(() => {});
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    vi.mocked(api.getEventLogs).mockResolvedValue([evt()]);
+    vi.mocked(api.getEventLogSummary).mockResolvedValue(eventSummary());
+    vi.mocked(api.getLogs).mockResolvedValue([cycle()]);
+    vi.mocked(api.getCycleLogSummary).mockResolvedValue(cycleSummary());
+    vi.mocked(api.getLogRetention).mockResolvedValue(retention);
+    vi.mocked(api.getCycleDetail).mockResolvedValue({
+      cycle: cycle(),
+      rooms: [],
+      vent_events: [],
+      setpoint_history: [],
+    });
+    wsHandler = null;
+    vi.mocked(api.connectWS).mockImplementation((h) => {
+      wsHandler = h as typeof wsHandler;
+      return () => {};
+    });
   });
 
-  it("renders the logs page and switches tabs", async () => {
-    render(<Logs />);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
-    // Default tab is Live Feed
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
+  // -------------------------------------------------------------------------
+  // Tabs, today, the strip and the day header
+  // -------------------------------------------------------------------------
 
-    // Switch to Cycle History
-    fireEvent.click(screen.getByText("Cycle History"));
-    expect(await screen.findByText(/climate\.test/i)).toBeInTheDocument();
+  it("opens on today's events, bounded by the house's day, newest first", async () => {
+    renderLogs();
+    expect(await screen.findByText("System started")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Today · Saturday, Dec 5" })).toBeInTheDocument();
+    expect(await screen.findByText("1,383 events")).toBeInTheDocument();
 
-    // Switch to Retention
-    fireEvent.click(screen.getByText("Retention"));
-    // Exact string, not /retention/i: the card's intro paragraph also begins
-    // "Log retention controls what you can browse", so a loose regex matches
-    // the paragraph and passes even when the heading is missing or renamed.
-    // That is exactly what happened when this heading became "Data Retention".
+    expect(lastEventCall()).toEqual(
+      expect.objectContaining({ limit: 200, offset: 0, ...zonedDayBounds(NY, TODAY) })
+    );
+    expect(api.getEventLogSummary).toHaveBeenCalledWith(
+      { start: "2026-11-22", end: TODAY, day: TODAY },
+      expect.objectContaining({ levels: [], categories: [], q: "" })
+    );
+    // The hour divider says which hour the rows below it belong to.
+    expect(screen.getByText("10 AM")).toBeInTheDocument();
+  });
+
+  it("switches between Events, Cycles and Retention", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
+    expect(await screen.findByText("climate.test")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retention" }));
     expect(await screen.findByText("Data Retention")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Events" }));
+    expect(await screen.findByText("System started")).toBeInTheDocument();
   });
 
-  it("updates retention settings", async () => {
-    vi.mocked(api.setLogRetention).mockResolvedValue(mockRetention);
-    render(<Logs />);
+  it("picks a day from the strip and loads that day", async () => {
+    renderLogs();
+    const strip = await screen.findByRole("group", { name: "events per day" });
+    const today = within(strip).getByRole("button", { name: /^Today/ });
+    expect(today).toHaveAttribute("aria-pressed", "true");
+    // Warnings + errors draw as an orange cap on the bar.
+    expect(today.querySelector(".log-strip-alert")).not.toBeNull();
 
-    fireEvent.click(screen.getByText("Retention"));
+    fireEvent.click(within(strip).getByRole("button", { name: "Thu Dec 3: 10 events" }));
+    expect(await screen.findByRole("heading", { name: "Thursday, Dec 3" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(lastEventCall()).toEqual(expect.objectContaining(zonedDayBounds(NY, "2026-12-03")))
+    );
+  });
 
-    const eventInput = await screen.findByDisplayValue("7");
-    fireEvent.change(eventInput, { target: { value: "14" } });
+  it("steps days from the header, never past today or the strip's first day", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled();
 
-    fireEvent.click(screen.getByText("Save"));
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(
+      await screen.findByRole("heading", { name: "Yesterday · Friday, Dec 4" })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(
+      await screen.findByRole("heading", { name: "Today · Saturday, Dec 5" })
+    ).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(api.setLogRetention).toHaveBeenCalledWith(
+    fireEvent.click(screen.getByRole("button", { name: "Sun Nov 22: 10 events" }));
+    await screen.findByRole("heading", { name: "Sunday, Nov 22" });
+    expect(screen.getByRole("button", { name: "Previous day" })).toBeDisabled();
+  });
+
+  it("still lists the day when the summary cannot be loaded", async () => {
+    vi.mocked(api.getEventLogSummary).mockRejectedValue(new Error("boom"));
+    renderLogs();
+    expect(await screen.findByText("System started")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "events per day" })).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Filters
+  // -------------------------------------------------------------------------
+
+  it("filters from the sheet, shows the active filter as a chip, and resets", async () => {
+    vi.mocked(api.getEventLogSummary).mockImplementation(async (_r, f) =>
+      f?.levels?.length
+        ? eventSummary({
+            days: eventSummary().days.map((d) => ({ ...d, total: d.date === TODAY ? 99 : 0 })),
+          })
+        : eventSummary()
+    );
+    renderLogs();
+    await screen.findByText("System started");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = await screen.findByRole("dialog", { name: "Filter events" });
+    // Every value carries that day's count; a fixed value with none is still offered.
+    expect(within(sheet).getByRole("button", { name: "Warning 96" })).toBeInTheDocument();
+    expect(within(sheet).getByRole("button", { name: "presence 0" })).toHaveClass("empty");
+    expect(within(sheet).getByRole("button", { name: "Upstairs 1,102" })).toBeInTheDocument();
+
+    fireEvent.click(within(sheet).getByRole("button", { name: "Warning 96" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Bedroom 38" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Upstairs 1,102" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "engine 812" }));
+    expect(within(sheet).getByRole("button", { name: "Warning 96" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await waitFor(() =>
+      expect(lastEventCall()).toEqual(
         expect.objectContaining({
-          event_log_retention_days: 14,
+          levels: ["warning"],
+          rooms: ["room-bed"],
+          thermostats: ["climate.up"],
+          categories: ["engine"],
+        })
+      )
+    );
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Filters · 4" })).toBeInTheDocument();
+    expect(await screen.findByText("99 shown of 1,383")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter Room: Bedroom" }));
+    await waitFor(() => expect(lastEventCall().rooms).toEqual([]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters · 3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await waitFor(() => expect(lastEventCall().levels).toEqual([]));
+    // Clicking the backdrop closes the sheet too.
+    fireEvent.click(document.querySelector(".log-sheet-backdrop")!);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps a picked value in the sheet on a day that has none of it", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bedroom 38" }));
+    vi.mocked(api.getEventLogSummary).mockResolvedValue(
+      eventSummary({ facets: { ...eventSummary().facets, room: [], thermostat: [] } })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await screen.findByRole("heading", { name: /Yesterday/ });
+    fireEvent.click(screen.getByRole("button", { name: "Filters · 1" }));
+    const sheet = screen.getByRole("dialog");
+    await waitFor(() =>
+      expect(within(sheet).getByRole("button", { name: "Bedroom 0" })).toBeInTheDocument()
+    );
+    expect(within(sheet).getByText("None on this day")).toBeInTheDocument();
+  });
+
+  it("searches messages as you type, once the typing stops", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search messages" }), {
+      target: { value: "  unavailable " },
+    });
+    await waitFor(() => expect(lastEventCall().q).toBe("unavailable"));
+    expect(await screen.findByText("1,383 shown of 1,383")).toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Rows: folding, details, sources, hours
+  // -------------------------------------------------------------------------
+
+  it("folds a burst of the same event into one row and unfolds it on request", async () => {
+    vi.mocked(api.getEventLogs).mockResolvedValue([
+      evt({
+        id: 3,
+        message: "Opened vent cover.bed_vent",
+        category: "engine",
+        timestamp: "2026-12-05T15:00:02",
+      }),
+      evt({
+        id: 2,
+        message: "Opened vent cover.den_vent",
+        category: "engine",
+        timestamp: "2026-12-05T15:00:01",
+      }),
+      evt({
+        id: 1,
+        message: "Opened vent cover.gym_vent",
+        category: "engine",
+        timestamp: "2026-12-05T15:00:00",
+      }),
+      evt({
+        id: 0,
+        message: "Opened vent cover.old_vent",
+        category: "engine",
+        timestamp: "2026-12-05T14:00:00",
+      }),
+    ]);
+    renderLogs();
+    expect(await screen.findByText("Opened vent cover.bed_vent")).toBeInTheDocument();
+    expect(screen.queryByText("Opened vent cover.den_vent")).not.toBeInTheDocument();
+    // An hour earlier is not the same burst.
+    expect(screen.getByText("Opened vent cover.old_vent")).toBeInTheDocument();
+    expect(screen.getByText("9 AM")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "+2 more like this" }));
+    expect(screen.getByText("Opened vent cover.den_vent")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(screen.queryByText("Opened vent cover.den_vent")).not.toBeInTheDocument();
+
+    // Folding can be switched off in the sheet.
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Fold repeated rows/ }));
+    expect(screen.getByText("Opened vent cover.den_vent")).toBeInTheDocument();
+  });
+
+  it("expands an event's details and names what the event is about", async () => {
+    vi.mocked(api.getEventLogs).mockResolvedValue([
+      evt({ id: 4, message: "Drift", details: { room_name: "Bedroom", thermostat: "climate.up" } }),
+      evt({ id: 3, message: "Setpoint", details: { thermostat: "climate.up" } }),
+      evt({ id: 2, message: "Opened", details: { entity_id: "cover.x", count: 3 } }),
+      evt({
+        id: 1,
+        message: "Odd",
+        level: "debug" as api.EventLogEntry["level"],
+        details: { thermostat: 7 },
+      }),
+    ]);
+    renderLogs();
+    const drift = await screen.findByText("Drift");
+    const row = drift.closest(".event-entry") as HTMLElement;
+    expect(within(row).getByText("Bedroom")).toBeInTheDocument();
+    expect(screen.getByText("climate.up")).toBeInTheDocument();
+    expect(screen.getByText("cover.x")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Opened"));
+    expect(document.querySelector(".event-details")).toHaveTextContent('"count": 3');
+    // A non-string thermostat names no source, but the details still expand.
+    const odd = screen.getByText("Odd").closest(".event-entry") as HTMLElement;
+    expect(within(odd).queryByText("7")).toBeNull();
+    expect(within(odd).getByRole("button")).not.toBeDisabled();
+  });
+
+  it("disables the row button for an event without details", async () => {
+    renderLogs();
+    expect((await screen.findByText("System started")).closest("button")).toBeDisabled();
+  });
+
+  // -------------------------------------------------------------------------
+  // Paging through a busy day, and on into the day before
+  // -------------------------------------------------------------------------
+
+  it("loads a busy day in pages, then continues into the previous day", async () => {
+    const page = (start: number, n: number) =>
+      Array.from({ length: n }, (_, i) =>
+        evt({ id: start - i, message: `Row ${start - i}`, timestamp: "2026-12-05T15:00:00" })
+      );
+    vi.mocked(api.getEventLogs)
+      .mockResolvedValueOnce(page(1000, 200))
+      .mockResolvedValueOnce([...page(801, 1), ...page(800, 5)]) // overlaps by one (#302)
+      .mockResolvedValueOnce([
+        evt({ id: 5, message: "Friday row", timestamp: "2026-12-04T15:00:00" }),
+      ]);
+    renderLogs();
+    await screen.findByText("Row 1000");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Row 796")).toBeInTheDocument();
+    expect(lastEventCall().offset).toBe(200);
+    expect(screen.getAllByText("Row 801")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue to Friday ›" }));
+    expect(await screen.findByText("Friday row")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Yesterday · Friday, Dec 4" })).toBeInTheDocument();
+    expect(lastEventCall()).toEqual(expect.objectContaining(zonedDayBounds(NY, "2026-12-04")));
+  });
+
+  // Two full pages of cycle cards are slow to render under coverage.
+  it("pages through a busy cycle day and continues into the day before", async () => {
+    const page = (day: string, n: number, tag: string) =>
+      Array.from({ length: n }, (_, i) =>
+        cycle({
+          id: `${tag}${i}`,
+          thermostat_entity_id: `climate.${tag}${i}`,
+          started_at: `${day}T15:00:00`,
+          ended_at: `${day}T15:10:00`,
         })
       );
-    });
+    vi.mocked(api.getLogs)
+      .mockResolvedValueOnce(page("2026-12-05", 200, "sat"))
+      .mockResolvedValueOnce(page("2026-12-05", 1, "sat-more"))
+      .mockResolvedValueOnce(page("2026-12-04", 200, "fri"))
+      .mockResolvedValueOnce(page("2026-12-04", 1, "fri-more"));
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    await screen.findByText("climate.sat0");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("climate.sat-more0")).toBeInTheDocument();
+    expect(lastCycleCall().offset).toBe(200);
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue to Friday ›" }));
+    expect(await screen.findByText("climate.fri0")).toBeInTheDocument();
+    // Friday's header carries its own count and runtime (600 s → minutes).
+    expect(screen.getByText("1 cycles · 10 m running")).toBeInTheDocument();
+
+    // Loading more of the older day leaves today's section alone.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("climate.fri-more0")).toBeInTheDocument();
+    expect(screen.getByText("climate.sat-more0")).toBeInTheDocument();
+    expect(lastCycleCall()).toEqual(
+      expect.objectContaining({ ...zonedDayBounds(NY, "2026-12-04"), offset: 200 })
+    );
+  }, 30_000);
+
+  it("shows an empty day, and a failed page as an empty day", async () => {
+    vi.mocked(api.getEventLogs).mockResolvedValueOnce([]);
+    renderLogs();
+    expect(await screen.findByText("No events on this day.")).toBeInTheDocument();
+
+    vi.mocked(api.getEventLogs).mockRejectedValueOnce(new Error("down"));
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(await screen.findByText("No events on this day.")).toBeInTheDocument();
   });
 
-  it("handles clearing event logs", async () => {
+  it("drops a response for a day the user already left (#302)", async () => {
+    let resolveSlow!: (rows: api.EventLogEntry[]) => void;
+    vi.mocked(api.getEventLogs)
+      .mockReturnValueOnce(new Promise((r) => (resolveSlow = r)))
+      .mockResolvedValueOnce([evt({ id: 9, message: "Fresh" })]);
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Previous day" }));
+    expect(await screen.findByText("Fresh")).toBeInTheDocument();
+    await act(async () => resolveSlow([evt({ id: 8, message: "Stale" })]));
+    expect(screen.queryByText("Stale")).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Live events
+  // -------------------------------------------------------------------------
+
+  it("adds a matching live event to the top of today, once", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    const live = evt({ id: 50, message: "Live one", level: "warning" });
+    act(() => wsHandler!({ type: "log_event", data: live }));
+    act(() => wsHandler!({ type: "log_event", data: live }));
+    act(() => wsHandler!({ type: "zone_status", data: {} }));
+    expect(screen.getAllByText("Live one")).toHaveLength(1);
+    const rows = document.querySelectorAll(".event-msg");
+    expect(rows[0]).toHaveTextContent("Live one");
+  });
+
+  it("ignores live events while paused, filtered out, or when today is not shown", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "⏸ Pause" }));
+    act(() => wsHandler!({ type: "log_event", data: evt({ id: 60, message: "While paused" }) }));
+    expect(screen.queryByText("While paused")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "▶ Resume" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Error 3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(lastEventCall().levels).toEqual(["error"]));
+    act(() => wsHandler!({ type: "log_event", data: evt({ id: 61, message: "Just info" }) }));
+    expect(screen.queryByText("Just info")).not.toBeInTheDocument();
+    act(() =>
+      wsHandler!({ type: "log_event", data: evt({ id: 62, level: "error", message: "An error" }) })
+    );
+    expect(await screen.findByText("An error")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await screen.findByRole("heading", { name: /Yesterday/ });
+    act(() =>
+      wsHandler!({ type: "log_event", data: evt({ id: 63, level: "error", message: "Not here" }) })
+    );
+    expect(screen.queryByText("Not here")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["category", { categories: ["engine"] }, evt({ category: "ha" })],
+    ["search", { q: "drift" }, evt({ message: "Something else" })],
+    [
+      "thermostat",
+      { thermostats: ["climate.up"] },
+      evt({ details: { thermostat: "climate.down" } }),
+    ],
+    ["room", { rooms: ["room-bed"] }, evt({ details: { entity_id: "cover.bed_vent" } })],
+  ])("keeps a live event out when the %s filter excludes it", async (_n, _f, entry) => {
+    vi.mocked(api.getEventLogs).mockResolvedValue([]);
+    renderLogs();
+    await screen.findByText("No events on this day.");
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    if ("categories" in _f) fireEvent.click(screen.getByRole("button", { name: "engine 812" }));
+    if ("thermostats" in _f)
+      fireEvent.click(screen.getByRole("button", { name: "Upstairs 1,102" }));
+    if ("rooms" in _f) fireEvent.click(screen.getByRole("button", { name: "Bedroom 38" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    if ("q" in _f) fireEvent.change(screen.getByRole("searchbox"), { target: { value: "drift" } });
+    await waitFor(() => expect(api.getEventLogs).toHaveBeenCalledTimes(2));
+    act(() => wsHandler!({ type: "log_event", data: { ...entry, id: 70 } }));
+    expect(screen.queryByText(entry.message)).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Clearing
+  // -------------------------------------------------------------------------
+
+  it("clears the event log after confirmation and reloads the day", async () => {
     vi.mocked(api.clearEventLogs).mockResolvedValue({ cleared: true });
-    render(<Logs />);
-
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    const clearBtn = screen.getByText(/Clear logs/i);
-    fireEvent.click(clearBtn);
-
-    // Confirmation modal
-    const confirmBtn = await screen.findByRole("button", { name: "Clear all logs" });
-    fireEvent.click(confirmBtn);
-
-    await waitFor(() => {
-      expect(api.clearEventLogs).toHaveBeenCalled();
-    });
+    renderLogs();
+    await screen.findByText("System started");
+    vi.mocked(api.getEventLogs).mockResolvedValue([]);
+    fireEvent.click(screen.getByRole("button", { name: "Clear logs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Clear all logs" }));
+    expect(await screen.findByText("No events on this day.")).toBeInTheDocument();
+    expect(api.clearEventLogs).toHaveBeenCalled();
   });
 
-  it("cancelling the clear modal does not clear logs", async () => {
-    render(<Logs />);
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText(/Clear logs/i));
-    const cancelBtn = await screen.findByRole("button", { name: "Cancel" });
-    fireEvent.click(cancelBtn);
-
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Clear all logs" })).not.toBeInTheDocument();
-    });
+  it("cancelling the clear dialog clears nothing", async () => {
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "Clear logs" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Clear all logs" })).not.toBeInTheDocument();
     expect(api.clearEventLogs).not.toHaveBeenCalled();
   });
 
-  it("does not duplicate rows when loading older entries overlaps the window (Issue #302)", async () => {
-    // newest-first rows from `hi` down to `lo`, each with a unique message.
-    const makeRows = (hi: number, lo: number): api.EventLogEntry[] =>
-      Array.from({ length: hi - lo + 1 }, (_, i) => {
-        const id = hi - i;
-        return {
-          id,
-          timestamp: "2024-01-01T12:00:00",
-          message: `evt-${id}`,
-          level: "info" as const,
-          category: "system",
-          details: null,
-        };
-      });
+  // -------------------------------------------------------------------------
+  // Cycles tab — same flow
+  // -------------------------------------------------------------------------
 
-    // Initial load returns a full page (ids 100..51). The "Load older" fetch
-    // returns ids 51..2 — overlapping id 51 (as happens once a new head row
-    // has slid the offset window).
-    vi.mocked(api.getEventLogs)
-      .mockResolvedValueOnce(makeRows(100, 51))
-      .mockResolvedValueOnce(makeRows(51, 2));
+  it("lists today's cycles as cards with the day's runtime, and expands one", async () => {
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    expect(await screen.findByText("2 cycles · 1 h 5 m running")).toBeInTheDocument();
+    expect(screen.getByText("10:00 AM – 10:30 AM")).toBeInTheDocument();
+    expect(screen.getByText(/Bedroom ·/)).toBeInTheDocument();
+    expect(lastCycleCall()).toEqual(
+      expect.objectContaining({ limit: 200, offset: 0, ...zonedDayBounds(NY, TODAY) })
+    );
 
-    render(<Logs />);
-    expect(await screen.findByText("evt-51")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load older entries/i }));
-    // The genuinely-older rows arrive.
-    expect(await screen.findByText("evt-2")).toBeInTheDocument();
-
-    // The overlapping row must appear exactly once, not duplicated.
-    expect(screen.getAllByText("evt-51")).toHaveLength(1);
+    const head = screen.getByText("10:00 AM – 10:30 AM").closest("button")!;
+    fireEvent.click(head);
+    expect(head).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("Ended reason")).toBeInTheDocument();
+    expect(api.getCycleDetail).toHaveBeenCalledWith("c1");
   });
 
-  it("does not duplicate cycles when Load more overlaps the window (Issue #302)", async () => {
-    const makeCycles = (hi: number, lo: number): api.CycleLog[] =>
-      Array.from({ length: hi - lo + 1 }, (_, i) => {
-        const n = hi - i;
-        return {
-          id: `c${String(n).padStart(7, "0")}`, // 8 chars → unique slice(0,8)
-          thermostat_entity_id: "climate.test",
-          started_at: "2024-01-01T12:00:00",
-          ended_at: "2024-01-01T13:00:00",
-          mode: "cool",
-          rooms: {},
-        };
-      });
-    vi.mocked(api.getLogs).mockReset();
-    vi.mocked(api.getLogs)
-      .mockResolvedValueOnce(makeCycles(100, 51))
-      .mockResolvedValue(makeCycles(51, 2)); // overlap at c0000051
+  it("filters cycles from their own sheet and refreshes on demand", async () => {
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    await screen.findByText("climate.test");
+    fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filter cycles" });
+    await waitFor(() =>
+      expect(within(sheet).getByRole("button", { name: "Cooling 2" })).toBeInTheDocument()
+    );
+    expect(within(sheet).getByRole("button", { name: "Heating 0" })).toBeInTheDocument();
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cooling 2" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Completed 2" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Upstairs 2" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Bedroom 2" }));
+    await waitFor(() =>
+      expect(lastCycleCall()).toEqual(
+        expect.objectContaining({
+          modes: ["cooling"],
+          outcomes: ["completed"],
+          thermostats: ["climate.test"],
+          rooms: ["r1"],
+        })
+      )
+    );
+    fireEvent.click(within(sheet).getByRole("button", { name: "Reset" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Filter cycles" })).toBeNull();
+    await waitFor(() => expect(lastCycleCall()?.modes ?? []).toEqual([]));
 
-    render(<Logs />);
-    fireEvent.click(screen.getByText("Cycle History"));
-    expect(await screen.findByText("c0000100…")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Load more/i }));
-    expect(await screen.findByText("c0000002…")).toBeInTheDocument();
-
-    expect(screen.getAllByText("c0000051…")).toHaveLength(1);
+    const calls = vi.mocked(api.getLogs).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    await waitFor(() => expect(vi.mocked(api.getLogs).mock.calls.length).toBe(calls + 1));
   });
 
-  it("filters the live feed by category and toggles levels", async () => {
-    render(<Logs />);
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    // Change category select → triggers a reload with category param
-    const select = screen.getByRole("combobox");
-    fireEvent.change(select, { target: { value: "engine" } });
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ category: "engine" })
-      );
-    });
-
-    // Toggle the "info" level off → triggers a reload with a reduced level set
-    fireEvent.click(screen.getByRole("button", { name: "info" }));
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ levels: expect.not.arrayContaining(["info"]) })
-      );
-    });
-  });
-
-  it("offers every backend event category, auth included", async () => {
-    // Issue #580: `auth` (failed/successful direct-port login, OIDC sign-in,
-    // MCP token issue/revoke) was emitted by the backend but had no entry in
-    // the filter, so those events were only visible under "All categories".
-    // backend/tests/test_event_log_categories.py keeps this list in lockstep
-    // with the backend's emit() call sites.
-    render(<Logs />);
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    const select = screen.getByRole("combobox");
-    const options = Array.from(select.querySelectorAll("option")).map((o) => o.value);
-    expect(options).toEqual([
-      "all",
-      "system",
-      "api",
-      "auth",
-      "engine",
-      "presence",
-      "ha",
-      "dev",
-      "reconcile",
-    ]);
-
-    fireEvent.change(select, { target: { value: "auth" } });
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(expect.objectContaining({ category: "auth" }));
-    });
-  });
-
-  it("pauses and resumes the live feed", async () => {
-    // The label toggle is the visible half; the load-bearing half is that a
-    // paused feed drops incoming websocket pushes. Asserting only the label
-    // passed even with the `!pausedRef.current` guard deleted.
-    let wsHandler: (e: api.WSEvent) => void = () => {};
-    vi.mocked(api.connectWS).mockImplementation((cb) => {
-      wsHandler = cb;
-      return () => {};
-    });
-    const push = (id: number, message: string) =>
-      act(() => {
-        wsHandler({
-          type: "log_event",
-          data: {
-            id,
-            timestamp: "2024-01-01T12:05:00",
-            message,
-            level: "info",
-            category: "system",
-            details: null,
-          } as unknown as Record<string, unknown>,
-        });
-      });
-
-    render(<Logs />);
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    const pauseBtn = screen.getByRole("button", { name: /Pause/i });
-    fireEvent.click(pauseBtn);
-    expect(screen.getByRole("button", { name: /Resume/i })).toBeInTheDocument();
-
-    push(101, "While paused");
-    expect(screen.queryByText("While paused")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: /Resume/i }));
-    expect(screen.getByRole("button", { name: /Pause/i })).toBeInTheDocument();
-
-    push(102, "After resume");
-    expect(await screen.findByText("After resume")).toBeInTheDocument();
-    // The event dropped while paused is not replayed on resume.
-    expect(screen.queryByText("While paused")).not.toBeInTheDocument();
-  });
-
-  it("appends matching events received over the websocket", async () => {
-    let wsHandler: (e: api.WSEvent) => void = () => {};
-    vi.mocked(api.connectWS).mockImplementation((cb) => {
-      wsHandler = cb;
-      return () => {};
-    });
-    render(<Logs />);
-    expect(await screen.findByText(/System started/i)).toBeInTheDocument();
-
-    act(() => {
-      wsHandler({
-        type: "log_event",
-        data: {
-          id: 99,
-          timestamp: "2024-01-01T12:05:00",
-          message: "Live websocket event",
-          level: "info",
-          category: "system",
-          details: null,
-        } as unknown as Record<string, unknown>,
-      });
-    });
-
-    expect(await screen.findByText(/Live websocket event/i)).toBeInTheDocument();
-  });
-
-  it("expands an event entry with details", async () => {
-    vi.mocked(api.getEventLogs).mockResolvedValue([
-      {
-        id: 2,
-        timestamp: "2024-01-01T12:00:00",
-        message: "Detailed event",
-        level: "warning",
-        category: "engine",
-        details: { foo: "bar" },
-      },
-    ]);
-    render(<Logs />);
-
-    const entry = await screen.findByText(/Detailed event/i);
-    fireEvent.click(entry);
-    expect(await screen.findByText(/"foo": "bar"/)).toBeInTheDocument();
-  });
-
-  it("loads cycle detail when a cycle row is expanded", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    const row = await screen.findByText(/climate\.test/i);
-    fireEvent.click(row);
-
-    await waitFor(() => {
-      expect(api.getCycleDetail).toHaveBeenCalledWith("c1");
-    });
-    // Detail sections render
-    expect(await screen.findByText(/Vent activity/i)).toBeInTheDocument();
-    expect(screen.getByText(/Setpoint history/i)).toBeInTheDocument();
-    expect(screen.getByText("cover.living")).toBeInTheDocument();
-  });
-
-  it("labels a safety-protection room in the cycle detail (Issue #367)", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue({
-      ...mockCycleDetail,
-      rooms: [
-        {
-          ...mockCycleDetail.rooms[0],
-          source: "safety",
-          trigger_detail: { source: "safety", target: 75.5 },
-        },
-      ],
-    });
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    expect(await screen.findByText(/safety protection/i)).toBeInTheDocument();
-  });
-
-  it("opens the temperature chart modal for a room", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    vi.mocked(api.getCycleTempSamples).mockResolvedValue(mockTempSamples);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    const chartBtn = await screen.findByRole("button", { name: "View chart" });
-    fireEvent.click(chartBtn);
-
-    await waitFor(() => {
-      expect(api.getCycleTempSamples).toHaveBeenCalledWith("c1", "r1");
-    });
-    expect(await screen.findByText(/Temperature — Living Room/i)).toBeInTheDocument();
-    expect(screen.getByText(/Room avg/i)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    await waitFor(() => {
-      expect(screen.queryByText(/Temperature — Living Room/i)).not.toBeInTheDocument();
-    });
-  });
-
-  it("shows an empty state when the temp chart has no samples", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    vi.mocked(api.getCycleTempSamples).mockResolvedValue([]);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-    fireEvent.click(await screen.findByRole("button", { name: "View chart" }));
-
-    expect(await screen.findByText(/No temperature samples recorded/i)).toBeInTheDocument();
-  });
-
-  it("switches the cycle-history time window to a preset", async () => {
-    render(<Logs />);
-    fireEvent.click(screen.getByText("Cycle History"));
-    await screen.findByText(/climate\.test/i);
-
-    vi.mocked(api.getLogs).mockClear();
-    const before = Date.now();
-    fireEvent.click(screen.getByRole("button", { name: "7d" }));
-
-    await waitFor(() => {
-      expect(api.getLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ since: expect.any(String), until: undefined })
-      );
-    });
-    // `since: expect.any(String)` alone passed even with every preset mapped
-    // to the same 1-hour window — assert the window really is 7 days back.
-    const { since } = vi.mocked(api.getLogs).mock.calls[0][0]!;
-    const ageHours = (before - new Date(since!).getTime()) / 3_600_000;
-    expect(ageHours).toBeGreaterThanOrEqual(167.9);
-    expect(ageHours).toBeLessThanOrEqual(168.1);
-  });
-
-  it("reveals custom date inputs when the custom window is selected", async () => {
-    render(<Logs />);
-    fireEvent.click(screen.getByText("Cycle History"));
-    await screen.findByText(/climate\.test/i);
-
-    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
-    const dateInputs = document.querySelectorAll('input[type="datetime-local"]');
-    expect(dateInputs.length).toBe(2);
-
-    // Typing in the inputs should NOT trigger a fetch — Apply gates it
-    vi.mocked(api.getLogs).mockClear();
-    fireEvent.change(dateInputs[0], { target: { value: "2024-01-01T00:00" } });
-    fireEvent.change(dateInputs[1], { target: { value: "2024-01-02T00:00" } });
-    expect(api.getLogs).not.toHaveBeenCalled();
-
-    // Clicking Apply commits the range and fires exactly one fetch
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => {
-      expect(api.getLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ since: expect.any(String), until: expect.any(String) })
-      );
-    });
-  });
-
-  it("paginates cycle history with Load more", async () => {
-    const page = Array.from({ length: 50 }, (_, i) => ({
-      ...mockCycleLogs[0],
-      id: `c${i}`,
-      thermostat_entity_id: `climate.t${i}`,
-    }));
-    const secondPage = [{ ...mockCycleLogs[0], id: "c-extra" }];
-    vi.mocked(api.getLogs).mockResolvedValueOnce(page).mockResolvedValueOnce(secondPage);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    const loadMore = await screen.findByRole("button", { name: /Load more/i });
-    fireEvent.click(loadMore);
-
-    await waitFor(() => {
-      expect(api.getLogs).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 }));
-    });
-  });
-
-  it("shows an empty state when there are no cycle logs", async () => {
+  it("shows an empty cycle day and a day with no runtime", async () => {
     vi.mocked(api.getLogs).mockResolvedValue([]);
-    render(<Logs />);
-    fireEvent.click(screen.getByText("Cycle History"));
-    expect(await screen.findByText(/No cycle logs in this time window/i)).toBeInTheDocument();
-  });
-
-  it("flags overflow cycles and renders the overflow rooms section (Issue #254)", async () => {
-    vi.mocked(api.getLogs).mockResolvedValue([{ ...mockCycleLogs[0], had_overflow: true }]);
-    vi.mocked(api.getCycleDetail).mockResolvedValue({
-      ...mockCycleDetail,
-      cycle: { ...mockCycleLogs[0], had_overflow: true },
-      rooms: [
-        { ...mockCycleDetail.rooms[0], role: "active" },
-        {
-          room_id: "r_office",
-          name: "Office",
-          source: null,
-          target_temp: 70,
-          reached_at: null,
-          vent_closed_at: "2024-01-01T12:50:00",
-          temp_at_start: 75,
-          temp_at_end: 71,
-          trigger_detail: { overflow: true, tier: 1 },
-          joined_at: "2024-01-01T12:40:00",
-          role: "overflow",
-        },
-      ],
+    vi.mocked(api.getCycleLogSummary).mockResolvedValue({
+      ...cycleSummary(),
+      days: cycleSummary().days.map((d) => ({ ...d, total: 0, run_seconds: 0, all: 0 })),
     });
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    // The list row carries the overflow badge (matched precisely: a bare
-    // `findAllByText(/overflow/i)` also matches the expanded section's
-    // heading, and `.not.toHaveLength(0)` on it can never fail).
-    const badge = await screen.findByTitle(/Redirected surplus air/i);
-    expect(badge).toHaveTextContent("overflow");
-    expect(badge).toHaveClass("badge-purple");
-
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    // The dedicated overflow section renders with the redirected room + tier.
-    expect(await screen.findByText(/Overflow rooms/i)).toBeInTheDocument();
-    expect(screen.getByText(/min-runtime redirect/i)).toBeInTheDocument();
-    expect(screen.getByText("Office")).toBeInTheDocument();
-    expect(screen.getByText(/tier 1/i)).toBeInTheDocument();
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    expect(await screen.findByText("No cycles on this day.")).toBeInTheDocument();
+    expect(screen.getByText("0 cycles")).toBeInTheDocument();
   });
 
-  it("flags an eco cycle with a badge and shows the requested→effective target in detail (#404)", async () => {
-    vi.mocked(api.getLogs).mockResolvedValue([{ ...mockCycleLogs[0], eco_active: true }]);
-    vi.mocked(api.getCycleDetail).mockResolvedValue({
-      ...mockCycleDetail,
-      cycle: { ...mockCycleLogs[0], eco_active: true },
-      rooms: [
-        {
-          ...mockCycleDetail.rooms[0],
-          eco_active: true,
-          requested_target: 72,
-          effective_target: 74,
-          target_temp: 74,
-        },
-      ],
-    });
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    // The list row carries the Eco Mode badge.
-    expect(await screen.findByText("Eco Mode")).toBeInTheDocument();
-
-    // Expand → the per-room Target cell shows requested → relaxed effective.
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-    const cell = await screen.findByTitle(/Eco Mode relaxed this room's target/i);
-    expect(cell).toHaveTextContent("72.0°F → 🌿 74.0°F");
+  it("still lists cycles when the cycle summary fails", async () => {
+    vi.mocked(api.getCycleLogSummary).mockRejectedValue(new Error("down"));
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    expect(await screen.findByText("climate.test")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "cycles per day" })).not.toBeInTheDocument();
   });
 
-  it("shows the outdoor temperature at cycle start → end in the expanded cycle", async () => {
-    // The outdoor reading is the Eco Mode input — surfacing it in the summary
-    // cards lets the user reconstruct WHY a target was relaxed by how much.
+  it("names a running cycle's span up to now and a long cycle in hours", async () => {
     vi.mocked(api.getLogs).mockResolvedValue([
-      {
-        ...mockCycleLogs[0],
-        eco_active: true,
-        outside_temp_at_start: 93,
-        outside_temp_at_end: 91.5,
-      },
+      cycle({ id: "run", ended_at: null, ended_reason: null, rooms: {} }),
+      cycle({ id: "long", ended_at: "2026-12-05T17:00:00", mode: "heating" }),
     ]);
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    const card = await screen.findByTitle(/Outdoor temperature at cycle start/i);
-    // Eco-active cycles flag the card with the leaf so the connection to the
-    // relaxed room targets below is visible.
-    expect(card).toHaveTextContent("Outside temp 🌿");
-    expect(card).toHaveTextContent("93.0°F → 91.5°F");
+    renderLogs();
+    fireEvent.click(await screen.findByRole("button", { name: "Cycles" }));
+    expect(await screen.findByText("10:00 AM – now")).toBeInTheDocument();
+    expect(screen.getByText(/No rooms ·/)).toBeInTheDocument();
+    expect(screen.getByText("2.0h")).toBeInTheDocument();
   });
 
-  it("renders the outside-temp card with dashes when no outdoor reading was captured", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    const card = await screen.findByTitle(/Outdoor temperature at cycle start/i);
-    expect(card).toHaveTextContent("Outside temp");
-    expect(card).not.toHaveTextContent("🌿");
-    expect(card).toHaveTextContent("— → —");
-  });
-
-  it("omits the overflow section for cycles without overflow rooms", async () => {
-    vi.mocked(api.getCycleDetail).mockResolvedValue(mockCycleDetail);
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Cycle History"));
-    fireEvent.click(await screen.findByText(/climate\.test/i));
-
-    expect(await screen.findByText(/Vent activity/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Overflow rooms/i)).not.toBeInTheDocument();
-  });
-
-  it("surfaces an error when saving retention fails", async () => {
-    vi.mocked(api.setLogRetention).mockRejectedValue(new Error("Save boom"));
-    render(<Logs />);
-
-    fireEvent.click(screen.getByText("Retention"));
-    await screen.findByDisplayValue("7");
+  it("updates retention settings", async () => {
+    vi.mocked(api.setLogRetention).mockResolvedValue(retention);
+    renderLogs();
+    fireEvent.click(screen.getByRole("button", { name: "Retention" }));
+    fireEvent.change(await screen.findByDisplayValue("7"), { target: { value: "14" } });
     fireEvent.click(screen.getByText("Save"));
-
-    expect(await screen.findByText(/Save boom/i)).toBeInTheDocument();
-  });
-
-  it("loads older live-feed entries with Load older entries", async () => {
-    const page = Array.from({ length: 50 }, (_, i) => ({
-      ...mockEventLogs[0],
-      id: i + 1,
-      message: `Event ${i}`,
-    }));
-    const secondPage = [{ ...mockEventLogs[0], id: 999, message: "Older event" }];
-    vi.mocked(api.getEventLogs).mockResolvedValueOnce(page).mockResolvedValueOnce(secondPage);
-    render(<Logs />);
-
-    const loadOlder = await screen.findByRole("button", { name: /Load older entries/i });
-    fireEvent.click(loadOlder);
-
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(expect.objectContaining({ offset: 50 }));
-    });
+    await waitFor(() =>
+      expect(api.setLogRetention).toHaveBeenCalledWith(
+        expect.objectContaining({ event_log_retention_days: 14 })
+      )
+    );
   });
 });

@@ -195,7 +195,7 @@ class Scheduler:
             )
             # Room names must be unique once sanitised for MQTT topics (#519).
             # An upgrade repairs legacy collisions automatically; surface each
-            # rename in the Live Feed so it is traceable, never silent.
+            # rename in the Events feed so it is traceable, never silent.
             for old, new in room_renames:
                 await self._event_logger.log(
                     "warning",
@@ -1188,7 +1188,7 @@ class Scheduler:
           for **every** metric, so this is the only setting allowed to touch it.
           ``0`` means keep forever and skips the cycle purge entirely.
         - ``cycle_log_retention_days`` deletes **nothing** here any more. It is
-          now the Cycle History *display* window (``_cycle_history_floor`` in
+          now the Cycles-tab *display* window (``_cycle_history_floor`` in
           ``api/routes.py``). Purging on it is exactly the defect #617 exists to
           remove: shrinking "how much history do I browse" silently erased every
           trend on the Metrics page.
@@ -1342,7 +1342,7 @@ class Scheduler:
         # gather(return_exceptions=True) and was discarded with zero log output,
         # silently leaving the zone uncontrolled. Retry a few times (transient
         # locks clear in milliseconds) before giving up and surfacing the error
-        # to container logs and the UI Live Feed. (Issue #286)
+        # to container logs and the UI Events feed. (Issue #286)
         for attempt in range(1, _TICK_MAX_ATTEMPTS + 1):
             try:
                 rooms = await db.get_rooms_for_thermostat(self._db_conn, tid)
@@ -1361,7 +1361,7 @@ class Scheduler:
                     await asyncio.sleep(_TICK_RETRY_BACKOFF_S * attempt)
                     continue
                 # Retries exhausted — log loudly and mirror to the event logger
-                # so the UI Live Feed surfaces tick crashes (vent service errors,
+                # so the UI Events feed surfaces tick crashes (vent service errors,
                 # HA unavailability, DB locks, anything else). Without this,
                 # errors only land in container logs and the user has no way to
                 # notice from inside the app.

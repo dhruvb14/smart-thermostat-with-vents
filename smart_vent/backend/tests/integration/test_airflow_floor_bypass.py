@@ -216,7 +216,7 @@ async def test_idle_room_close_respects_floor_across_active_and_idle(client, fak
     assert not any(c.data.get("entity_id") == "cover.idle" for c in close_calls), close_calls
 
     # The deferral is logged for the operator — both in the engine's python
-    # log (technician console) and as a warning event in the UI Live Feed.
+    # log (technician console) and as a warning event in the UI Events feed.
     warnings = await _warning_messages(client)
     assert any("airflow floor" in m for m in warnings), warnings
 

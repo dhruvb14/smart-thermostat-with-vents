@@ -325,7 +325,7 @@ class TestPurgingLogsLeavesMetricsIntact:
 
 
 # ---------------------------------------------------------------------------
-# The Cycle History display window
+# The Cycles-tab display window
 # ---------------------------------------------------------------------------
 
 
@@ -389,7 +389,7 @@ class TestCycleHistoryDisplayWindow:
     async def test_demo_rows_stay_listed_outside_every_window(self, client):
         """The ``demo-`` dataset (#442) is exempt from the purge and lives in a
         fixed past window far outside any sane display window. Both floors have
-        to make room for it or the Cycle History goldens — which pin the page to
+        to make room for it or the Cycles tab goldens — which pin the page to
         that week — come back empty."""
         conn = await _conn(client)
         await _seed(conn, cycle_id="demo-old", started_at=datetime(2025, 6, 2, 12, 0, tzinfo=UTC))

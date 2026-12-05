@@ -215,6 +215,58 @@ class EventLogEntrySchema(Schema):
     details = fields.Dict(allow_none=True)
 
 
+class LogFacetValueSchema(Schema):
+    value = fields.Str(metadata={"description": "The value to pass back as a filter"})
+    label = fields.Str(metadata={"description": "Display name (room / thermostat name)"})
+    count = fields.Int()
+
+
+class EventLogFacetsSchema(Schema):
+    level = fields.List(fields.Nested(LogFacetValueSchema))
+    category = fields.List(fields.Nested(LogFacetValueSchema))
+    thermostat = fields.List(fields.Nested(LogFacetValueSchema))
+    room = fields.List(fields.Nested(LogFacetValueSchema))
+
+
+class EventLogDaySchema(Schema):
+    date = fields.Str(metadata={"description": "House-local day, YYYY-MM-DD"})
+    total = fields.Int(metadata={"description": "Events matching the filters"})
+    info = fields.Int()
+    warning = fields.Int()
+    error = fields.Int()
+    all = fields.Int(metadata={"description": "Events that day, unfiltered"})
+
+
+class EventLogSummarySchema(Schema):
+    start = fields.Str()
+    end = fields.Str()
+    day = fields.Str()
+    days = fields.List(fields.Nested(EventLogDaySchema))
+    facets = fields.Nested(EventLogFacetsSchema)
+
+
+class CycleLogFacetsSchema(Schema):
+    mode = fields.List(fields.Nested(LogFacetValueSchema))
+    outcome = fields.List(fields.Nested(LogFacetValueSchema))
+    thermostat = fields.List(fields.Nested(LogFacetValueSchema))
+    room = fields.List(fields.Nested(LogFacetValueSchema))
+
+
+class CycleLogDaySchema(Schema):
+    date = fields.Str(metadata={"description": "House-local day, YYYY-MM-DD"})
+    total = fields.Int(metadata={"description": "Cycles started that day matching the filters"})
+    run_seconds = fields.Int(metadata={"description": "Their total runtime"})
+    all = fields.Int(metadata={"description": "Cycles started that day, unfiltered"})
+
+
+class CycleLogSummarySchema(Schema):
+    start = fields.Str()
+    end = fields.Str()
+    day = fields.Str()
+    days = fields.List(fields.Nested(CycleLogDaySchema))
+    facets = fields.Nested(CycleLogFacetsSchema)
+
+
 class SystemStatusSchema(Schema):
     enabled = fields.Bool()
     dev_mode = fields.Bool()
@@ -314,7 +366,7 @@ class LogRetentionSettingsSchema(Schema):
     cycle_log_retention_days = fields.Int(
         metadata={
             "description": (
-                "Display window (days) for the Cycle History tab. Deletes nothing (Issue #617)."
+                "Display window (days) for the Cycles tab. Deletes nothing (Issue #617)."
             )
         }
     )
@@ -591,7 +643,7 @@ class SeedDemoMetricsRequestSchema(Schema):
 class SeedDemoMetricsResponseSchema(Schema):
     seeded_cycles = fields.Int()
     eco_cycles = fields.Int()
-    # Live Feed rows seeded alongside the cycles (Logs page goldens).
+    # Events feed rows seeded alongside the cycles (Logs page goldens).
     seeded_events = fields.Int()
     thermostats = fields.Int()
     start_date = fields.Str()

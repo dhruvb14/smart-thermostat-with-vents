@@ -278,7 +278,7 @@ class CycleEngine:
         # ambient every tick means an ordinary sub-degree wobble straddling
         # that midpoint flips the direction every tick, and `_holding()`'s
         # exact `current_hvac_mode == mode` check forces a full re-command
-        # (and a lockout re-arm, and a new Live Feed line) on every flip.
+        # (and a lockout re-arm, and a new Events feed line) on every flip.
         # Latching it for the episode — computed once, reused thereafter —
         # fixes that without touching the stable recovered-cycle path, which
         # already reads a discrete DB value that only changes when a real
@@ -330,7 +330,7 @@ class CycleEngine:
         # `_announce_vacation_hold` dedups on the LAST posture only, so an
         # integration that flaps between "no reading" and "glitched reading"
         # flips the posture — and therefore re-announces — on every single
-        # alternation, flooding the Live Feed exactly as `_ambient_reject_warned`
+        # alternation, flooding the Events feed exactly as `_ambient_reject_warned`
         # above prevents for the single-reason safety-setpoint path. This set
         # makes the same episode-latch guarantee hold across BOTH reasons:
         # each reason announces at most once per episode — the first time it
@@ -1668,7 +1668,7 @@ class CycleEngine:
         #615 exists to remove; and in the only case the extra line would add
         signal (a lock that persists, so the repair fails too) the event
         logger's own DB write is failing and being swallowed, so it would not
-        reach the Live Feed anyway.
+        reach the Events feed anyway.
         """
         try:
             trigger_detail = await self._build_trigger_detail(conn, ar)
@@ -4312,7 +4312,7 @@ class CycleEngine:
         command heat, cool and off without writing a single ``event_log`` row —
         so from the Logs page a hold that was working looked exactly like a
         hold that was dead. It also re-evaluates every 60 s for days, so a
-        per-tick event would bury the Live Feed; #211 (sensor staleness) and
+        per-tick event would bury the Events feed; #211 (sensor staleness) and
         #270 (thermostat outage) rate-limit to once per episode for the same
         reason, and this follows them.
 
@@ -5037,7 +5037,7 @@ class CycleEngine:
             )
             parked_details["target"] = effective_target
             # Announced on the transition into the band, and on the first tick
-            # of a trip that starts inside it — so the Live Feed says the hold
+            # of a trip that starts inside it — so the Events feed says the hold
             # is alive rather than showing nothing for a week.
             await self._announce_vacation_hold(
                 f"parked:{park_mode}:{effective_target:.1f}",

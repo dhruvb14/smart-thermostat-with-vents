@@ -126,7 +126,7 @@ describe("query-string construction", () => {
       levels: ["warning"],
     });
     expect(calledUrl()).toBe(
-      "/api/logs/events?limit=0&offset=0&category=cycle&since=2024-03-01&until=2024-03-02&level=warning"
+      "/api/logs/events?limit=0&offset=0&since=2024-03-01&until=2024-03-02&category=cycle&level=warning"
     );
   });
 
@@ -135,6 +135,65 @@ describe("query-string construction", () => {
     await api.getEventLogs({ levels: [] });
     // An empty level list is not a filter — `levels?.length` is falsy.
     expect(calledUrl()).toBe("/api/logs/events?");
+  });
+
+  it("getEventLogs joins list filters with commas and trims the search", async () => {
+    ok([]);
+    await api.getEventLogs({
+      categories: ["cycle", "vent"],
+      category: "eco",
+      q: "  opened  ",
+      thermostats: ["climate.up"],
+      rooms: ["r1", "r2"],
+    });
+    expect(calledUrl()).toBe(
+      "/api/logs/events?category=cycle%2Cvent%2Ceco&q=opened&thermostat=climate.up&room=r1%2Cr2"
+    );
+  });
+
+  it("getEventLogs drops a blank search", async () => {
+    ok([]);
+    await api.getEventLogs({ q: "   " });
+    expect(calledUrl()).toBe("/api/logs/events?");
+  });
+
+  it("getLogs sends the cycle filters", async () => {
+    ok([]);
+    await api.getLogs({
+      modes: ["cooling"],
+      outcomes: ["completed", "timeout"],
+      thermostats: ["climate.up"],
+      rooms: ["r1"],
+    });
+    expect(calledUrl()).toBe(
+      "/api/logs?mode=cooling&outcome=completed%2Ctimeout&thermostat=climate.up&room=r1"
+    );
+  });
+
+  it("getEventLogSummary sends the day range and the filters", async () => {
+    ok({});
+    await api.getEventLogSummary(
+      { start: "2026-11-22", end: "2026-12-05", day: "2026-12-04" },
+      { levels: ["error"] }
+    );
+    expect(calledUrl()).toBe(
+      "/api/logs/events/summary?start=2026-11-22&end=2026-12-05&day=2026-12-04&level=error"
+    );
+  });
+
+  it("getEventLogSummary sends nothing it was not given", async () => {
+    ok({});
+    await api.getEventLogSummary({});
+    expect(calledUrl()).toBe("/api/logs/events/summary?");
+  });
+
+  it("getCycleLogSummary sends the day range and the filters", async () => {
+    ok({});
+    await api.getCycleLogSummary({ day: "2026-12-05" }, { modes: ["heating"] });
+    expect(calledUrl()).toBe("/api/logs/summary?day=2026-12-05&mode=heating");
+    ok({});
+    await api.getCycleLogSummary({});
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/logs/summary?");
   });
 
   it("getHAEntities accepts a single domain string as well as a list", async () => {

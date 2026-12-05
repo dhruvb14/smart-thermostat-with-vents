@@ -245,7 +245,7 @@ async def test_short_cycles_timeseries(client) -> None:
 
 @pytest.mark.asyncio
 async def test_seeded_events_populate_live_feed_idempotently(client) -> None:
-    """The seeder also fills the Logs Live Feed (event_log) with demo-flagged
+    """The seeder also fills the Logs Events feed (event_log) with demo-flagged
     rows inside the demo window — the dataset the logs.png golden renders.
     Reseeding replaces them without piling up duplicates."""
     await _register_home(client)
@@ -383,7 +383,7 @@ async def test_cycle_detail_survives_a_wrong_shaped_rooms_json(
     but then trusted the shape, so a snapshot that parses yet is not a dict of
     per-room dicts raised AttributeError and 500'd the endpoint — while
     ``/api/logs`` rendered the very same row fine. The operator saw a healthy
-    Cycle History with one entry that hard-500'd whenever it was opened, and
+    Cycles tab with one entry that hard-500'd whenever it was opened, and
     the row is never rewritten for a closed cycle, so it stayed that way.
 
     The degrade must match the overflow-room path that already exists here:
@@ -399,7 +399,7 @@ async def test_cycle_detail_survives_a_wrong_shaped_rooms_json(
         CycleLog(
             id="bad-shape",
             thermostat_entity_id=THERMO_A,
-            # Dated *now*, not in the fixed demo week: the Cycle History
+            # Dated *now*, not in the fixed demo week: the Cycles tab
             # listing is bounded by the `cycle_log_retention_days` display
             # window since #617, and this row is not `demo-` prefixed so the
             # demo exemption does not reach it. The malformed-snapshot degrade
@@ -490,7 +490,7 @@ async def test_thermostat_with_no_rooms_is_skipped_entirely(client) -> None:
     """A registered thermostat that has no rooms yet — the state every install
     passes through between "add thermostat" and "add room" — must be skipped by
     BOTH seeders. Seeding a room-less thermostat would divide by an empty room
-    list; emitting events for one would put a room-less entity in the Live Feed.
+    list; emitting events for one would put a room-less entity in the Events feed.
     """
     await _register_home(client)
     await _enable_dev_mode(client)
