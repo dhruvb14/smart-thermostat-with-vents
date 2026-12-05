@@ -385,7 +385,7 @@ Rules of the road:
   bump, or deleting an unused base-image binary. `.trivyignore` is the last
   resort and wants a comment saying why.
 
-**CLA (`.github/workflows/cla.yml`).** Plenum is dual-licensed (AGPL-3.0-or-later publicly, commercial licenses on request — README "Commercial licensing"), so fork PRs must carry a signed `CLA.md` before merge; the `CLA` check collects signatures on the `cla-signatures` branch. It runs only for fork PRs, from the base branch via `pull_request_target`, so it must never check out PR code. Contributor-facing instructions live in `CONTRIBUTING.md`.
+**CLA (`.github/workflows/cla.yml`).** Plenum is dual-licensed (AGPL-3.0-or-later publicly, commercial licenses on request — README "Commercial licensing"), so fork PRs must carry a signed `CLA.md` before merge; the `CLA` check collects signatures on the `cla-signatures` branch. It runs only for fork PRs, from the base branch via `pull_request_target`, so it must never check out PR code. Since 2026-12-02 GitHub blocks `pull_request_target` in public repos unless an **Actions policy** (repo Settings → Actions → Policies) allows it; without one every PR shows a "Startup failure" CLA Assistant run, same-repo PRs included, because the trigger is refused before the job-level `if:` is read. Scope that policy to `.github/workflows/cla.yml` only. Contributor-facing instructions live in `CONTRIBUTING.md`.
 
 **Branch protection:** since the release build moved out of `docker.yml`, the required check for release PRs is now **Build (PR validation)** (container-ci), not the old **Build & Push release image**.
 

@@ -58,6 +58,13 @@ dev = [
 asyncio_mode = "auto"
 testpaths = ["backend/tests"]
 addopts = "--cov=backend --cov-report=term-missing"
+# A resource leaked past its test (an unclosed aiosqlite connection whose
+# worker thread outlives the event loop, an un-awaited coroutine) surfaces only
+# as a warning, which CI printed and then passed. Fail the run instead.
+filterwarnings = [
+    "error::pytest.PytestUnhandledThreadExceptionWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
+]
 
 [tool.coverage.run]
 source = ["backend"]
