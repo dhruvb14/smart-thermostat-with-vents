@@ -11,6 +11,11 @@ name: "CLA Assistant"
 # pull_request_target runs this file from the BASE branch with a write token.
 # It is safe only because no step checks out or executes the PR's code. Keep
 # it that way.
+#
+# Since 2026-12-02 GitHub blocks pull_request_target in public repos unless a
+# repo Actions policy (Settings -> Actions -> Policies) allows it. The policy
+# for this repo targets only this file and allows pull_request_target and
+# issue_comment; without it every run is a "Startup failure".
 
 on:
   pull_request_target:
