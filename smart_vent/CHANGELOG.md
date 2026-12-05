@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.43.0
+
+### Added
+
+- chore(deps): consolidate 6 Dependabot updates ([#756](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/756))
+- chore(deps): bump the npm_and_yarn group across 1 directory with 2 updates ([#757](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/757))
+- feat(logs): browse logs one house-local day at a time ([#758](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/758))
+### Contributors
+
+- Dhruv Bhavsar
+- dependabot[bot]
+- github-actions[bot]
+
+---
+
+
 ## 0.42.0
 
 ### Added
