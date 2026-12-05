@@ -4,7 +4,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, within } from "@testing-library/react";
 import Logs from "./Logs";
 import * as api from "../api";
-import { TimeZoneContext, buildTimeZoneContext } from "../contexts";
 
 vi.mock("../api");
 
@@ -93,9 +92,9 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-/** Open Cycle History and expand the single cycle row. */
+/** Open the Cycles tab and expand the single cycle card. */
 async function expandFirstCycle() {
-  fireEvent.click(screen.getByRole("button", { name: "Cycle History" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
   fireEvent.click(await screen.findByText("climate.test"));
 }
 
@@ -108,10 +107,24 @@ describe("Logs — coverage", () => {
     vi.mocked(api.getCycleDetail).mockResolvedValue(detailOf([room()]));
     vi.mocked(api.getCycleTempSamples).mockResolvedValue([]);
     vi.mocked(api.connectWS).mockReturnValue(() => {});
+    vi.mocked(api.getEventLogSummary).mockResolvedValue({
+      start: "2026-11-22",
+      end: "2026-12-05",
+      day: "2026-12-05",
+      days: [],
+      facets: { level: [], category: [], thermostat: [], room: [] },
+    });
+    vi.mocked(api.getCycleLogSummary).mockResolvedValue({
+      start: "2026-11-22",
+      end: "2026-12-05",
+      day: "2026-12-05",
+      days: [],
+      facets: { mode: [], outcome: [], thermostat: [], room: [] },
+    });
   });
 
   // -------------------------------------------------------------------------
-  // Cycle History — row rendering (duration / outcome / mode)
+  // Cycles — card rendering (duration / outcome / mode)
   // -------------------------------------------------------------------------
 
   it("renders a still-running cycle as Active with a running duration", async () => {
@@ -119,21 +132,21 @@ describe("Logs — coverage", () => {
       cycle({ ended_at: null, ended_reason: null, mode: "cooling" }),
     ]);
     render(<Logs />);
-    fireEvent.click(screen.getByRole("button", { name: "Cycle History" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
 
-    const row = (await screen.findByText("climate.test")).closest("tr")!;
-    expect(within(row).getByText("Active")).toBeInTheDocument();
+    const card = (await screen.findByText("climate.test")).closest(".log-cycle") as HTMLElement;
+    expect(within(card).getByText("Active")).toBeInTheDocument();
     // duration() short-circuits on a null end.
-    expect(within(row).getByText("running")).toBeInTheDocument();
-    // Ended cell falls back to the em-dash placeholder.
-    expect(row.querySelector('td[data-label="Ended"]')).toHaveTextContent("—");
+    expect(within(card).getByText("running")).toBeInTheDocument();
+    // The span has no end time yet.
+    expect(within(card).getByText(/– now$/)).toBeInTheDocument();
     // mode "cooling" picks the blue badge (heating/anything else is orange).
-    expect(within(row).getByText("cooling")).toHaveClass("badge-blue");
+    expect(within(card).getByText("cooling")).toHaveClass("badge-blue");
 
     // Expanded: "Ended reason" falls through null ended_reason to "running".
     fireEvent.click(screen.getByText("climate.test"));
-    const card = (await screen.findByText("Ended reason")).closest("div.card")!;
-    expect(card).toHaveTextContent("running");
+    const expandedCard = (await screen.findByText("Ended reason")).closest("div.card")!;
+    expect(expandedCard).toHaveTextContent("running");
   });
 
   it("renders each ended-cycle outcome and a sub-hour duration", async () => {
@@ -144,7 +157,7 @@ describe("Logs — coverage", () => {
       cycle({ id: "cD000000", ended_reason: "" }),
     ]);
     render(<Logs />);
-    fireEvent.click(screen.getByRole("button", { name: "Cycle History" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
 
     expect(await screen.findByText("Completed")).toHaveClass("badge-blue");
     expect(screen.getByText("Timeout")).toHaveClass("badge-orange");
@@ -159,7 +172,7 @@ describe("Logs — coverage", () => {
 
   it("refreshes the cycle list from the Refresh button", async () => {
     render(<Logs />);
-    fireEvent.click(screen.getByRole("button", { name: "Cycle History" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
     await screen.findByText("climate.test");
 
     vi.mocked(api.getLogs).mockClear();
@@ -172,7 +185,7 @@ describe("Logs — coverage", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Cycle History — expanded detail
+  // Cycles — expanded detail
   // -------------------------------------------------------------------------
 
   it("summarises every trigger source in the expanded room table", async () => {
@@ -371,7 +384,7 @@ describe("Logs — coverage", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Live Feed
+  // Events feed
   // -------------------------------------------------------------------------
 
   it("renders an unrecognised level with the neutral colour and no crash", async () => {
@@ -382,7 +395,8 @@ describe("Logs — coverage", () => {
 
     const entry = (await screen.findByText("Odd level")).closest(".event-entry")!;
     const level = entry.querySelector<HTMLElement>(".event-level")!;
-    expect(level).toHaveTextContent("DEBUG");
+    expect(level).toHaveTextContent("●");
+    expect(level).toHaveAttribute("aria-label", "debug");
     expect(level.style.color).toBe("var(--gray-600)");
   });
 
@@ -394,99 +408,6 @@ describe("Logs — coverage", () => {
     expect(await screen.findByText("Idless event")).toBeInTheDocument();
   });
 
-  it("commits a custom live-feed window only when Apply is pressed", async () => {
-    render(<Logs />);
-    await screen.findByText("System started");
-
-    vi.mocked(api.getEventLogs).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
-
-    // Switching to Custom with nothing committed yet drops both bounds.
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ since: undefined, until: undefined })
-      );
-    });
-
-    const inputs = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
-    expect(inputs).toHaveLength(2);
-    vi.mocked(api.getEventLogs).mockClear();
-    fireEvent.change(inputs[0], { target: { value: "2025-06-01T00:00" } });
-    fireEvent.change(inputs[1], { target: { value: "2025-06-08T00:00" } });
-    // Typing alone must not refetch — Apply is the commit point.
-    expect(api.getEventLogs).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({
-          since: new Date("2025-06-01T00:00").toISOString(),
-          until: new Date("2025-06-08T00:00").toISOString(),
-        })
-      );
-    });
-  });
-
-  it("reads a custom window in the HOUSE's zone, not the browser's (#729)", async () => {
-    render(
-      <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
-        <Logs />
-      </TimeZoneContext.Provider>
-    );
-    await screen.findByText("System started");
-    fireEvent.click(screen.getByRole("button", { name: "Custom" }));
-    const inputs = document.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
-    fireEvent.change(inputs[0], { target: { value: "2025-06-01T00:00" } });
-    fireEvent.change(inputs[1], { target: { value: "2025-06-08T00:00" } });
-    vi.mocked(api.getEventLogs).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({
-          since: "2025-06-01T04:00:00.000Z",
-          until: "2025-06-08T04:00:00.000Z",
-        })
-      );
-    });
-  });
-
-  it("ignores a websocket event that the active category filter excludes", async () => {
-    let ws: api.WSHandler = () => {};
-    vi.mocked(api.connectWS).mockImplementation((cb) => {
-      ws = cb;
-      return () => {};
-    });
-    render(<Logs />);
-    await screen.findByText("System started");
-
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "engine" } });
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ category: "engine" })
-      );
-    });
-
-    act(() => {
-      ws({
-        type: "log_event",
-        data: evt({ id: 50, category: "system", message: "Wrong category" }) as unknown as Record<
-          string,
-          unknown
-        >,
-      });
-      ws({
-        type: "log_event",
-        data: evt({ id: 51, category: "engine", message: "Right category" }) as unknown as Record<
-          string,
-          unknown
-        >,
-      });
-    });
-
-    expect(await screen.findByText("Right category")).toBeInTheDocument();
-    expect(screen.queryByText("Wrong category")).not.toBeInTheDocument();
-  });
-
   it("ignores websocket frames that are not log events", async () => {
     let ws: api.WSHandler = () => {};
     vi.mocked(api.connectWS).mockImplementation((cb) => {
@@ -495,7 +416,6 @@ describe("Logs — coverage", () => {
     });
     render(<Logs />);
     await screen.findByText("System started");
-    expect(screen.getByText("1 events")).toBeInTheDocument();
 
     act(() => {
       ws({
@@ -508,7 +428,6 @@ describe("Logs — coverage", () => {
     });
 
     expect(screen.queryByText("Not an event log row")).not.toBeInTheDocument();
-    expect(screen.getByText("1 events")).toBeInTheDocument();
   });
 
   it("does not re-append a websocket event whose id is already displayed (#302)", async () => {
@@ -529,62 +448,9 @@ describe("Logs — coverage", () => {
     });
 
     expect(screen.getAllByText("Raced event")).toHaveLength(1);
-    expect(screen.getByText("1 events")).toBeInTheDocument();
   });
 
-  it("re-enables a level that was toggled off", async () => {
-    render(<Logs />);
-    await screen.findByText("System started");
-
-    fireEvent.click(screen.getByRole("button", { name: "warning" }));
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenCalledWith(
-        expect.objectContaining({ levels: ["info", "error"] })
-      );
-    });
-
-    // Toggling it back on restores the full set, which the API call omits.
-    fireEvent.click(screen.getByRole("button", { name: "warning" }));
-    await waitFor(() => {
-      expect(api.getEventLogs).toHaveBeenLastCalledWith(
-        expect.objectContaining({ levels: undefined })
-      );
-    });
-    expect(screen.getByRole("button", { name: "warning" })).toHaveClass("btn-primary");
-  });
-
-  it("discards a superseded live-feed response (#302)", async () => {
-    const slow = deferred<api.EventLogEntry[]>();
-    const fast = deferred<api.EventLogEntry[]>();
-    vi.mocked(api.getEventLogs)
-      .mockResolvedValueOnce([evt({ id: 1, message: "initial" })])
-      .mockReturnValueOnce(slow.promise)
-      .mockReturnValueOnce(fast.promise);
-
-    render(<Logs />);
-    await screen.findByText("initial");
-
-    // Two rapid filter switches: the first (slow) response lands last.
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "engine" } });
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "api" } });
-
-    await act(async () => {
-      fast.resolve([evt({ id: 2, message: "fresh api rows" })]);
-      await fast.promise;
-    });
-    expect(await screen.findByText("fresh api rows")).toBeInTheDocument();
-
-    await act(async () => {
-      slow.resolve([evt({ id: 3, message: "stale engine rows" })]);
-      await slow.promise;
-    });
-
-    // The stale response must not overwrite the fresher one.
-    expect(screen.queryByText("stale engine rows")).not.toBeInTheDocument();
-    expect(screen.getByText("fresh api rows")).toBeInTheDocument();
-  });
-
-  it("returns to the Live Feed tab", async () => {
+  it("returns to the Events tab", async () => {
     render(<Logs />);
     await screen.findByText("System started");
 
@@ -592,7 +458,7 @@ describe("Logs — coverage", () => {
     await screen.findByDisplayValue("7");
     expect(screen.queryByText("System started")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Live Feed" }));
+    fireEvent.click(screen.getByRole("button", { name: "Events" }));
     expect(await screen.findByText("System started")).toBeInTheDocument();
   });
 

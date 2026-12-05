@@ -6,6 +6,7 @@ import {
   fixedOffsetMinutes,
   formatInZone,
   fromZonedInput,
+  zonedDayBounds,
   instantAgo,
   isValidZone,
   offsetMinutesAt,
@@ -179,5 +180,27 @@ describe("fromZonedInput", () => {
         expect(back!.adjusted).toBe(false);
       }
     }
+  });
+});
+
+describe("zonedDayBounds", () => {
+  it("covers a house-local day as an inclusive UTC range", () => {
+    expect(zonedDayBounds("America/New_York", "2026-12-03")).toEqual({
+      since: "2026-12-03T05:00:00.000Z",
+      until: "2026-12-04T04:59:59.999Z",
+    });
+  });
+
+  it("is 23 hours on a spring-forward day and 25 on a fall-back day", () => {
+    const span = (d: string) => {
+      const b = zonedDayBounds("America/New_York", d);
+      return (Date.parse(b.until) + 1 - Date.parse(b.since)) / 3_600_000;
+    };
+    expect(span("2026-03-08")).toBe(23);
+    expect(span("2026-11-01")).toBe(25);
+  });
+
+  it("rejects something that is not a day", () => {
+    expect(() => zonedDayBounds("UTC", "Dec 3")).toThrow(/YYYY-MM-DD/);
   });
 });

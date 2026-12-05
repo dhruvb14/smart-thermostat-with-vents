@@ -2,18 +2,19 @@
 import { test, expect } from "./fixtures";
 
 // Both Logs tabs render REAL seeded data in these goldens (the Metrics-page
-// pattern, Issue #442): under CI the page pins its time window to the seeded
-// demo week (2025-06-01 → 2025-06-08, see frontend/src/ci.tsx CI_LOGS_RANGE
-// and backend/demo_seed.py), the Live Feed starts paused so websocket pushes
-// from the live engine cannot append mid-run, and live cycles/events (dated
-// "now") fall outside the pinned window — they cannot perturb a pixel.
+// pattern, Issue #442): under CI the day strip is pinned to the seeded demo
+// week (2025-06-01 → 2025-06-07, see frontend/src/ci.tsx CI_LOGS_DAYS and
+// backend/demo_seed.py) with its last day selected, the Events feed starts
+// paused so websocket pushes from the live engine cannot append mid-run, and
+// live cycles/events (dated "now") fall outside the pinned days — they cannot
+// perturb a pixel.
 //
 // Each golden also expands one row so the detail rendering is covered:
 // an event's details JSON in the feed, and a full cycle detail (rooms with
-// requested → 🌿 eco-relaxed targets, outside temp, setpoint history) in the
-// cycle history.
+// requested → 🌿 eco-relaxed targets, outside temp, setpoint history) on the
+// Cycles tab.
 
-test("logs live feed", async ({ page }) => {
+test("logs events day view", async ({ page }) => {
   await page.goto("/logs");
   await page.waitForSelector(".loading", {
     state: "detached",
@@ -27,27 +28,141 @@ test("logs live feed", async ({ page }) => {
   await page.getByText(/Eco Mode relaxed Bedroom/).click();
   await expect(page.locator(".event-details")).toBeVisible();
 
-  // Viewport-only (no fullPage) — the feed container scrolls internally. The
-  // datetime-local window inputs jitter sub-pixel at the mobile project's 3×
-  // device scale, hence the per-spec maxDiffPixels (same rationale as
-  // metrics.spec.ts).
+  // Viewport-only (no fullPage): a busy day is far taller than any viewport,
+  // and fullPage would splice the sticky nav and day header into every slice.
+  // The per-spec maxDiffPixels matches the rest of this file (mobile 3× DPI
+  // sub-pixel jitter, same rationale as metrics.spec.ts).
   await expect(page).toHaveScreenshot("logs.png", { maxDiffPixels: 800 });
 });
 
-test("logs cycle history with expanded cycle", async ({ page }) => {
+// Scrolling to the end of a day loads the next page, then the day before, with
+// no click (an IntersectionObserver on the list's tail button). The seeded
+// demo week is short, so the whole pinned strip (2025-06-01 → 06-07) loads by
+// scrolling alone; each day gets its own header.
+async function scrollToOldestDay(page: import("@playwright/test").Page) {
+  const oldest = page.getByRole("heading", { name: "Sunday, Jun 1" });
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate(() =>
+          window.scrollTo(0, document.body.scrollHeight),
+        );
+        return oldest.isVisible();
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+  // The oldest heading can appear while its rows are still loading; the
+  // spinner it shows is shorter than the loaded section, so the page grows
+  // after the last scroll. Wait for every section to settle, then land on the
+  // true bottom once more so both screenshot passes capture the same frame.
+  await expect(page.locator(".log-day .loading")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+}
+
+test("logs events infinite scroll into older days", async ({ page }) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await scrollToOldestDay(page);
+
+  // Every pinned day loaded, newest first, and nothing needed a click.
+  await expect(
+    page.getByRole("heading", { name: "Yesterday · Friday, Jun 6" }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("heading", { name: "Wednesday, Jun 4" }),
+  ).toHaveCount(1);
+  await expect(page.locator(".log-day-header h2")).toHaveCount(7);
+  // The oldest day offers nothing further back.
+  await expect(page.getByRole("button", { name: /^Continue to/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByText("Retention purge completed").first(),
+  ).toBeVisible();
+
+  await expect(page).toHaveScreenshot("logs-events-oldest-day.png", {
+    maxDiffPixels: 800,
+  });
+});
+
+test("logs events day header stays pinned while scrolling", async ({
+  page,
+}) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await scrollToOldestDay(page);
+
+  // Back to the top, then down into the middle of the Jun 7 rows: the day
+  // header sits under the nav instead of scrolling away with the list.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const header = page.locator(".log-day-header").first();
+  const top = await header.evaluate(
+    (el) => el.getBoundingClientRect().top + window.scrollY,
+  );
+  await page.evaluate((y) => window.scrollTo(0, y + 240), top);
+  // Pinned at the CSS offset (top: 56px), and not hidden under the nav.
+  await expect
+    .poll(() =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().top)),
+    )
+    .toBe(56);
+  const navBottom = await page
+    .locator(".nav")
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(navBottom).toBeLessThanOrEqual(56.5);
+
+  await expect(page).toHaveScreenshot("logs-events-pinned-header.png", {
+    maxDiffPixels: 800,
+  });
+});
+
+test("logs events filter sheet", async ({ page }) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await page.waitForLoadState("networkidle");
+
+  // The sheet lists every filter value with its count on the selected day
+  // (a bottom sheet on the mobile project).
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Filter events" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /^Info \d/ })).toBeVisible();
+
+  await expect(page).toHaveScreenshot("logs-events-filter-sheet.png", {
+    maxDiffPixels: 800,
+  });
+
+  // Picking a level narrows the day and shows a removable chip.
+  await sheet.getByRole("button", { name: /^Warning \d/ }).click();
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(
+    page.getByRole("button", { name: "Remove filter Level: Warning" }),
+  ).toBeVisible();
+  await expect(page.locator(".event-entry.level-info")).toHaveCount(0);
+});
+
+test("logs cycles tab with expanded cycle", async ({ page }) => {
   await page.goto("/logs");
   await page.waitForSelector(".loading", {
     state: "detached",
     timeout: 15_000,
   });
-  await page.getByRole("button", { name: "Cycle History" }).click();
-  await page.waitForSelector("tbody tr", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Cycles", exact: true }).click();
+  await page.waitForSelector(".log-cycle-head", { timeout: 15_000 });
 
   // Expand the newest seeded cycle — an Eco-relaxed cooling cycle (the demo
   // week's last day is the hottest) — and wait for its detail fetch: the
   // summary cards (setpoint, outside temp), the rooms table with the
   // requested → 🌿 relaxed target, and the setpoint history.
-  await page.locator("tbody tr").first().click();
+  await page.locator(".log-cycle-head").first().click();
   await expect(page.getByText("Outside temp")).toBeVisible();
   await expect(page.getByText(/Setpoint history/)).toBeVisible();
   await page.waitForLoadState("networkidle");
@@ -63,14 +178,14 @@ test("logs cycle temp-sample chart modal", async ({ page }) => {
     state: "detached",
     timeout: 15_000,
   });
-  await page.getByRole("button", { name: "Cycle History" }).click();
-  await page.waitForSelector("tbody tr", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Cycles", exact: true }).click();
+  await page.waitForSelector(".log-cycle-head", { timeout: 15_000 });
 
   // Expand the newest seeded cycle, then open the per-room temperature chart
   // ("View chart") — a modal that had no golden before #458. The seeded
   // demo cycles carry deterministic temp samples (backend/demo_seed.py), so
   // the SVG polylines render identically on every pass.
-  await page.locator("tbody tr").first().click();
+  await page.locator(".log-cycle-head").first().click();
   await expect(page.getByText("Outside temp")).toBeVisible();
   await page.getByRole("button", { name: "View chart" }).first().click();
   await expect(page.locator(".modal svg polyline").first()).toBeVisible({

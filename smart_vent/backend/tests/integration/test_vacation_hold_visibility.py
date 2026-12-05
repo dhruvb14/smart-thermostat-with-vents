@@ -15,7 +15,7 @@ the real stack the operator actually sees: the scheduler's tick, the thermostat
 config written over the API, and the rows that come back from
 ``GET /api/logs/events``. Rate-limiting is asserted the same way it is
 implemented — once per transition — because the hold re-evaluates every 60 s and
-a multi-day trip would otherwise bury the Live Feed (#211/#270).
+a multi-day trip would otherwise bury the Events feed (#211/#270).
 
 Every temperature here is °F — the engine never converts (see CLAUDE.md).
 """
@@ -67,7 +67,7 @@ async def _enable_vacation(client) -> None:
 
 
 async def _hold_events(client) -> list[dict]:
-    """Every Live Feed row the vacation hold wrote, oldest first."""
+    """Every Events feed row the vacation hold wrote, oldest first."""
     events = await (await client.get("/api/logs/events?limit=200")).json()
     holds = [e for e in events if "Vacation hold" in e["message"]]
     holds.reverse()  # the endpoint returns newest-first

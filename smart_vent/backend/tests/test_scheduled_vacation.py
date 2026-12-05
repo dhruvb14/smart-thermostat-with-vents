@@ -43,9 +43,24 @@ def _engine() -> MagicMock:
     return eng
 
 
+# Every connection `_sched` opens, closed after each test. aiosqlite runs each
+# connection on a worker thread; one left open outlives the test's event loop,
+# and when the thread later tries to hand back a result it raises "Event loop
+# is closed" from the thread — a warning pytest only prints, so CI stayed green.
+_OPEN_CONNS: list[aiosqlite.Connection] = []
+
+
+@pytest.fixture(autouse=True)
+async def _close_sched_conns():
+    yield
+    while _OPEN_CONNS:
+        await _OPEN_CONNS.pop().close()
+
+
 async def _sched(*thermostats: str) -> Scheduler:
     sched = Scheduler(ha=MagicMock(), db_path=":memory:")
     conn = await aiosqlite.connect(":memory:")
+    _OPEN_CONNS.append(conn)
     conn.row_factory = aiosqlite.Row
     await db.init_db(conn)
     sched._db_conn = conn

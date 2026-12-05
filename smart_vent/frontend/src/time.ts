@@ -184,6 +184,20 @@ export function addDays(ymd: string, days: number): string {
   return `${t.getUTCFullYear()}-${pad2(t.getUTCMonth() + 1)}-${pad2(t.getUTCDate())}`;
 }
 
+/**
+ * A calendar day IN THE ZONE as the instant range it covers: `since` is that
+ * day's first instant, `until` its last millisecond (the next day's midnight
+ * minus 1 ms), both ISO-8601 UTC. DST days are 23 or 25 hours long, and a
+ * midnight that falls in a spring-forward gap starts the day at the first
+ * instant after the gap (`fromZonedInput`'s rule).
+ */
+export function zonedDayBounds(zone: string, ymd: string): { since: string; until: string } {
+  const start = fromZonedInput(zone, `${ymd}T00:00`);
+  const next = fromZonedInput(zone, `${addDays(ymd, 1)}T00:00`);
+  if (!start || !next) throw new Error(`not a YYYY-MM-DD day: ${ymd}`);
+  return { since: start.iso, until: new Date(Date.parse(next.iso) - 1).toISOString() };
+}
+
 export interface ZonedInstant {
   /** The UTC instant, as ISO-8601 (`…Z`). */
   iso: string;

@@ -137,7 +137,7 @@ class TestMetricsDateRange:
 
     @pytest.mark.asyncio
     async def test_cycle_log_display_window_does_not_clamp_metrics(self, client):
-        """#617 AC5. ``cycle_log_retention_days`` is a Cycle History *display*
+        """#617 AC5. ``cycle_log_retention_days`` is a Cycles tab *display*
         window and deletes nothing, so it must not clamp the metrics range —
         a chart going blank over rows sitting untouched in the table is exactly
         the failure this issue removes."""
@@ -210,7 +210,7 @@ class TestLogsPagingAndRange:
     @pytest.mark.asyncio
     async def test_start_clamped_to_the_cycle_history_display_window(self, client):
         """Since #617 ``cycle_log_retention_days`` purges nothing — it is the
-        Cycle History *display* window. The 30-day-old row below is hidden from
+        Cycles-tab *display* window. The 30-day-old row below is hidden from
         the listing, not deleted: it is still in the table and still counted by
         every metric. (This test was named ``..._excludes_purged_window`` when
         the same setting drove the DELETE.)"""

@@ -4,7 +4,7 @@
 Seeds a fixed, formula-generated week of completed cycles — cycle logs,
 room-cycle states (including Eco Mode relaxation), temperature samples,
 setpoint history, and vent events — plus a matching set of event-log entries
-(the Logs page's Live Feed), for every registered thermostat, into a fixed
+(the Logs page's Events feed), for every registered thermostat, into a fixed
 past date window.
 
 Two consumers:
@@ -49,7 +49,7 @@ DEMO_CYCLE_PREFIX = "demo-"
 # Default window. A fixed *past* week so live engine cycles (dated "now")
 # never land inside it — the E2E suite pins the Metrics page to this exact
 # range under CI (see frontend/src/ci.tsx CI_METRICS_RANGE), and the Logs page
-# to the matching datetime window (CI_LOGS_RANGE).
+# to the same days (CI_LOGS_DAYS).
 DEFAULT_START_DATE = "2025-06-01"
 DEFAULT_DAYS = 7
 
@@ -325,7 +325,7 @@ async def _seed_demo_events(
     thermostats: list,
     start: date,
 ) -> int:
-    """(Re)seed the deterministic Live Feed dataset (Logs page event log).
+    """(Re)seed the deterministic Events feed dataset (Logs page event log).
 
     A small, fixed set of event-log rows per thermostat, dated inside the demo
     window, covering the categories and levels the feed renders (engine,

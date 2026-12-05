@@ -2392,6 +2392,157 @@ def _int_param(raw: str | None, *, default: int, minimum: int, maximum: int | No
 # Query params for the cycle-log list (Issue #403). Paging is limit+offset;
 # date-range is start/end (with since/until kept as backward-compatible
 # aliases). Declaring them surfaces the knobs over OpenAPI and MCP.
+# Filters shared by the Logs page's two tabs and their day-strip summaries
+# (round-2 Logs redesign). Each is a comma-separated list; a row matches when
+# it matches ANY value of a filter and EVERY filter given.
+_CYCLE_FILTER_PARAMS: list[dict[str, Any]] = [
+    {
+        "name": "mode",
+        "schema": {"type": "string"},
+        "description": "Comma-separated cycle modes to include (`heating`, `cooling`).",
+    },
+    {
+        "name": "outcome",
+        "schema": {"type": "string"},
+        "description": (
+            "Comma-separated outcomes to include: `active` (still running), "
+            "`completed`, `timeout`, `aborted`, `other`."
+        ),
+    },
+    {
+        "name": "thermostat",
+        "schema": {"type": "string"},
+        "description": "Comma-separated thermostat entity ids to include.",
+    },
+    {
+        "name": "room",
+        "schema": {"type": "string"},
+        "description": "Comma-separated room ids; a cycle matches when any of them took part.",
+    },
+]
+
+_EVENT_FILTER_PARAMS: list[dict[str, Any]] = [
+    {
+        "name": "category",
+        "schema": {"type": "string"},
+        "description": "Comma-separated event categories to include (e.g. 'engine,reconcile').",
+    },
+    {
+        "name": "level",
+        "schema": {"type": "string"},
+        "description": "Comma-separated levels to include (e.g. 'warning,error').",
+    },
+    {
+        "name": "q",
+        "schema": {"type": "string"},
+        "description": "Only events whose message contains this text (case-insensitive).",
+    },
+    {
+        "name": "thermostat",
+        "schema": {"type": "string"},
+        "description": (
+            "Comma-separated thermostat entity ids; matches the `thermostat` key of an "
+            "event's details."
+        ),
+    },
+    {
+        "name": "room",
+        "schema": {"type": "string"},
+        "description": (
+            "Comma-separated room ids; matches an event's `room_id`, or the room its "
+            "vent / sensor / presence entity is assigned to."
+        ),
+    },
+]
+
+_SUMMARY_QUERY_PARAMS: list[dict[str, Any]] = [
+    {
+        "name": "start",
+        "schema": {"type": "string", "format": "date"},
+        "description": "First house-local day of the strip (YYYY-MM-DD). Default: 13 days before `end`.",
+    },
+    {
+        "name": "end",
+        "schema": {"type": "string", "format": "date"},
+        "description": "Last house-local day of the strip (YYYY-MM-DD). Default: today.",
+    },
+    {
+        "name": "day",
+        "schema": {"type": "string", "format": "date"},
+        "description": "The day whose filter counts (`facets`) are returned. Default: `end`.",
+    },
+]
+
+# Widest day strip a summary will compute: one query pair per day.
+_SUMMARY_MAX_DAYS = 92
+
+
+def _csv_param(q: Any, name: str) -> list[str] | None:
+    raw = q.get(name) or ""
+    values = [v.strip() for v in raw.split(",") if v.strip()]
+    return values or None
+
+
+def _cycle_filters(q: Any) -> dict[str, list[str] | None]:
+    return {
+        "modes": _csv_param(q, "mode"),
+        "outcomes": _csv_param(q, "outcome"),
+        "thermostats": _csv_param(q, "thermostat"),
+        "room_ids": _csv_param(q, "room"),
+    }
+
+
+def _event_filters(q: Any) -> dict[str, Any]:
+    return {
+        "categories": _csv_param(q, "category"),
+        "levels": _csv_param(q, "level"),
+        "q": (q.get("q") or "").strip() or None,
+        "thermostats": _csv_param(q, "thermostat"),
+        "room_ids": _csv_param(q, "room"),
+    }
+
+
+def _house_day_bounds(day: date) -> tuple[str, str]:
+    """A house-local calendar day as the naive-UTC ``[since, until]`` pair the
+    log tables store their timestamps in (Issue #729: the house zone, never
+    the server's or the browser's, decides where a day starts)."""
+    zone = tz.get_timezone()
+    start = datetime.combine(day, time(0), tzinfo=zone).astimezone(UTC)
+    end = datetime.combine(day + timedelta(days=1), time(0), tzinfo=zone).astimezone(UTC)
+    naive = lambda d: d.replace(tzinfo=None).isoformat()  # noqa: E731
+    return naive(start), naive(end - timedelta(microseconds=1))
+
+
+def _summary_range(q: Any) -> tuple[date, date, date]:
+    end = _iso_date_param(q.get("end") or None, "end") or tz.today_local()
+    start = _iso_date_param(q.get("start") or None, "start") or end - timedelta(days=13)
+    day = _iso_date_param(q.get("day") or None, "day") or end
+    if start > end:
+        raise bad_request("start must not be after end")
+    if (end - start).days + 1 > _SUMMARY_MAX_DAYS:
+        raise bad_request(f"start → end may span at most {_SUMMARY_MAX_DAYS} days")
+    return start, end, day
+
+
+async def _facet_labels(conn: Any) -> tuple[dict[str, str], dict[str, str]]:
+    rooms = {r.id: r.name for r in await db.get_all_rooms(conn)}
+    thermostats = {
+        t.thermostat_entity_id: (t.name or t.thermostat_entity_id)
+        for t in await db.get_all_thermostat_configs(conn)
+    }
+    return rooms, thermostats
+
+
+def _facet_list(counts: dict[str, int], label: Any) -> list[dict[str, Any]]:
+    items = [{"value": v, "label": label(v), "count": n} for v, n in counts.items()]
+    items.sort(key=lambda i: (-i["count"], i["label"].lower()))
+    return items
+
+
+def _room_label(rooms: dict[str, str]) -> Any:
+    return lambda rid: rooms.get(rid) or f"Removed room ({rid[:8]})"
+
+
 _LOGS_QUERY_PARAMS: list[dict[str, Any]] = [
     {
         "name": "limit",
@@ -2408,7 +2559,7 @@ _LOGS_QUERY_PARAMS: list[dict[str, Any]] = [
         "schema": {"type": "string"},
         "description": (
             "Only cycles started on/after this ISO date/datetime. Alias: `since`. "
-            "Clamped forward to the Cycle History display window "
+            "Clamped forward to the Cycles-tab display window "
             "(`cycle_log_retention_days`, never wider than `metrics_retention_days`), "
             "which bounds the listing whether or not a bound is supplied — an "
             "unbounded request returns the window, not the whole archive. Rows "
@@ -2435,6 +2586,7 @@ _LOGS_QUERY_PARAMS: list[dict[str, Any]] = [
         "schema": {"type": "string"},
         "description": "Backward-compatible alias of `end`.",
     },
+    *_CYCLE_FILTER_PARAMS,
 ]
 
 
@@ -2457,7 +2609,7 @@ async def get_logs(request: web.Request) -> web.Response:
     since = _iso_instant_param(q.get(since_key) or None, since_key)
     until_key = "until" if q.get("until") else "end"
     until = _iso_instant_param(q.get(until_key) or None, until_key)
-    # Bound the listing by the Cycle History *display* window
+    # Bound the listing by the Cycles-tab *display* window
     # (`cycle_log_retention_days`, #617), never widened past what metrics
     # retention actually keeps. Applied unconditionally, not only when the
     # caller supplied a `since`: the window is what the tab shows, so an
@@ -2467,7 +2619,9 @@ async def get_logs(request: web.Request) -> web.Response:
     floor = await _cycle_history_floor(request)
     if since is None or since < floor:
         since = floor
-    logs = await db.get_cycle_logs(conn, limit=limit, offset=offset, since=since, until=until)
+    logs = await db.get_cycle_logs(
+        conn, limit=limit, offset=offset, since=since, until=until, **_cycle_filters(q)
+    )
     log_ids = [log_entry.id for log_entry in logs]
     overflow_ids = await db.get_cycle_ids_with_overflow(conn, log_ids)
     eco_ids = await db.get_cycle_ids_with_eco(conn, log_ids)
@@ -2476,6 +2630,68 @@ async def get_logs(request: web.Request) -> web.Response:
             _cycle_log_to_dict(log_entry, log_entry.id in overflow_ids, log_entry.id in eco_ids)
             for log_entry in logs
         ]
+    )
+
+
+@docs(
+    tags=["logs"],
+    summary="Per-day cycle counts and filter counts (Logs page Cycles tab)",
+    description=(
+        "For each house-local day from `start` to `end`: how many cycles started "
+        "that day and match the filters given (`total`), how long they ran "
+        "(`run_seconds`, a running cycle counted up to now), and how many started "
+        "in all (`all`). `facets` counts every value of each filter on `day`, "
+        "unfiltered. Days before the Cycles-tab display window "
+        "(`cycle_log_retention_days`) count nothing, exactly as `GET /api/logs` "
+        "lists nothing there. Filters take the same parameters as `GET /api/logs`."
+    ),
+)
+@query_params([*_SUMMARY_QUERY_PARAMS, *_CYCLE_FILTER_PARAMS])
+@response_schema(schemas.CycleLogSummarySchema)
+@routes.get("/api/logs/summary")
+async def get_cycle_log_summary(request: web.Request) -> web.Response:
+    conn = await get_conn(request)
+    q = request.rel_url.query
+    start, end, day = _summary_range(q)
+    filters = _cycle_filters(q)
+    floor = await _cycle_history_floor(request)
+
+    def clamp(d: date) -> tuple[str, str]:
+        since, until = _house_day_bounds(d)
+        return max(since, floor), until
+
+    days = []
+    d = start
+    while d <= end:
+        since, until = clamp(d)
+        total, run_seconds = await db.count_cycle_logs(conn, since, until, **filters)
+        everything, _ = await db.count_cycle_logs(conn, since, until)
+        days.append(
+            {
+                "date": d.isoformat(),
+                "total": total,
+                "run_seconds": run_seconds,
+                "all": everything,
+            }
+        )
+        d += timedelta(days=1)
+    since, until = clamp(day)
+    raw = await db.cycle_log_facets(conn, since, until)
+    rooms, thermostats = await _facet_labels(conn)
+    facets = {
+        "mode": _facet_list(raw["mode"], str.capitalize),
+        "outcome": _facet_list(raw["outcome"], str.capitalize),
+        "thermostat": _facet_list(raw["thermostat"], lambda e: thermostats.get(e, e)),
+        "room": _facet_list(raw["room"], _room_label(rooms)),
+    }
+    return json_response(
+        {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "day": day.isoformat(),
+            "days": days,
+            "facets": facets,
+        }
     )
 
 
@@ -2499,7 +2715,7 @@ async def get_log_detail(request: web.Request) -> web.Response:
     # site that *iterates* the snapshot (with CycleEngine.restore_from_db and
     # db.compute_thermostat_summary), and a value that parses but is not a dict
     # of per-room dicts raised AttributeError below. /api/logs renders the same
-    # row fine, so the operator saw a healthy Cycle History with one entry that
+    # row fine, so the operator saw a healthy Cycles tab with one entry that
     # 500'd forever when opened. Fall back to the live room name instead.
     if not isinstance(rooms_meta, dict):
         rooms_meta = {}
@@ -2643,7 +2859,10 @@ async def get_log_temp_samples(request: web.Request) -> web.Response:
         {
             "name": "category",
             "schema": {"type": "string"},
-            "description": "Filter to a single event category (e.g. 'dev').",
+            "description": (
+                "Comma-separated event categories to include (e.g. 'engine,reconcile'); "
+                "a single category, as before, still works."
+            ),
         },
         {
             "name": "since",
@@ -2661,11 +2880,7 @@ async def get_log_temp_samples(request: web.Request) -> web.Response:
                 "not ISO is rejected with 400."
             ),
         },
-        {
-            "name": "level",
-            "schema": {"type": "string"},
-            "description": "Comma-separated levels to include (e.g. 'warning,error').",
-        },
+        *[p for p in _EVENT_FILTER_PARAMS if p["name"] != "category"],
     ]
 )
 @response_schema(schemas.EventLogEntrySchema(many=True))
@@ -2674,25 +2889,77 @@ async def get_event_logs(request: web.Request) -> web.Response:
     conn = await get_conn(request)
     limit = int(request.rel_url.query.get("limit", 100))
     offset = int(request.rel_url.query.get("offset", 0))
-    category = request.rel_url.query.get("category") or None
     # Same validation as the cycle-log feed above and for the same reason: these
     # bounds land in `timestamp >= ?` / `<= ?`, a lexicographic string compare,
     # so an un-parseable one silently returns the wrong window rather than an
     # error (Issue #606).
     since = _iso_instant_param(request.rel_url.query.get("since") or None, "since")
     until = _iso_instant_param(request.rel_url.query.get("until") or None, "until")
-    level_param = request.rel_url.query.get("level") or None
-    levels = [lv.strip() for lv in level_param.split(",") if lv.strip()] if level_param else None
     logs = await db.get_event_logs(
         conn,
         limit=limit,
         offset=offset,
-        category=category,
         since=since,
         until=until,
-        levels=levels,
+        **_event_filters(request.rel_url.query),
     )
     return json_response(logs)
+
+
+@docs(
+    tags=["logs"],
+    summary="Per-day event counts and filter counts (Logs page day strip)",
+    description=(
+        "For each house-local day from `start` to `end`: how many events match the "
+        "filters given (`total`, split by level) and how many there are in all "
+        "(`all`). `facets` counts every value of each filter on `day`, unfiltered, "
+        "so a client can show what there is to filter. Filters take the same "
+        "parameters as `GET /api/logs/events`."
+    ),
+)
+@query_params([*_SUMMARY_QUERY_PARAMS, *_EVENT_FILTER_PARAMS])
+@response_schema(schemas.EventLogSummarySchema)
+@routes.get("/api/logs/events/summary")
+async def get_event_log_summary(request: web.Request) -> web.Response:
+    conn = await get_conn(request)
+    q = request.rel_url.query
+    start, end, day = _summary_range(q)
+    filters = _event_filters(q)
+    days = []
+    d = start
+    while d <= end:
+        since, until = _house_day_bounds(d)
+        by_level = await db.count_event_logs_by_level(conn, since, until, **filters)
+        everything = await db.count_event_logs_by_level(conn, since, until)
+        days.append(
+            {
+                "date": d.isoformat(),
+                "total": sum(by_level.values()),
+                "info": by_level.get("info", 0),
+                "warning": by_level.get("warning", 0),
+                "error": by_level.get("error", 0),
+                "all": sum(everything.values()),
+            }
+        )
+        d += timedelta(days=1)
+    since, until = _house_day_bounds(day)
+    raw = await db.event_log_facets(conn, since, until)
+    rooms, thermostats = await _facet_labels(conn)
+    facets = {
+        "level": _facet_list(raw["level"], str.capitalize),
+        "category": _facet_list(raw["category"], str),
+        "thermostat": _facet_list(raw["thermostat"], lambda e: thermostats.get(e, e)),
+        "room": _facet_list(raw["room"], _room_label(rooms)),
+    }
+    return json_response(
+        {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "day": day.isoformat(),
+            "days": days,
+            "facets": facets,
+        }
+    )
 
 
 @docs(tags=["logs"], summary="Clear all event logs")
@@ -3360,7 +3627,7 @@ async def _extend_floor_for_demo(conn, floor: str) -> str:
     The demo dataset (Issue #442) is deliberately exempt from the retention
     purge and lives in a fixed past window well outside any sane retention or
     display window, so both floors below have to make room for it or the
-    seeded charts — and the Cycle History goldens, which pin the page to that
+    seeded charts — and the Cycles tab goldens, which pin the page to that
     week — would come back empty.
     """
     async with conn.execute(
@@ -3419,7 +3686,7 @@ async def _retention_floor(request: web.Request) -> str:
 
 
 async def _cycle_history_floor(request: web.Request) -> str:
-    """Earliest local date the Cycle History listing shows (YYYY-MM-DD).
+    """Earliest local date the Cycles tab listing shows (YYYY-MM-DD).
 
     Since #617 ``cycle_log_retention_days`` deletes nothing — it is a *display*
     window over rows that remain in the table and remain counted by every
@@ -3429,7 +3696,7 @@ async def _cycle_history_floor(request: web.Request) -> str:
     A display window is a maximum, not a promise: if ``metrics_retention_days``
     is the lower of the two there is simply less data than the window asks for.
     The listing therefore never widens past what is retained either — the
-    metrics floor still applies, so a Cycle History window of 90 days over a
+    metrics floor still applies, so a Cycles tab window of 90 days over a
     30-day metrics window shows 30 days rather than 60 days of blank.
     """
     conn = await get_conn(request)

@@ -953,7 +953,7 @@ class TestVacationHoldAnnouncements:
     @pytest.mark.asyncio
     async def test_a_trip_that_starts_inside_the_band_still_says_the_hold_is_alive(self):
         """The hold does not command anything when the thermostat already
-        reports the computed park (Issue #638) — but an empty Live Feed for a
+        reports the computed park (Issue #638) — but an empty Events feed for a
         week is the whole complaint, so the posture itself is announced."""
         conn = await _conn()
         try:

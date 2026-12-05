@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from itertools import groupby
+from typing import Any
 
 import aiosqlite
 
@@ -48,7 +49,7 @@ log = logging.getLogger(__name__)
 #                              genuine log — no metric reads it — so this purge
 #                              is harmless to the charts.
 #   cycle_log_retention_days   deletes NOTHING. It is the *display* window for
-#                              the Cycle History tab (`_cycle_history_floor` in
+#                              the Cycles tab (`_cycle_history_floor` in
 #                              api/routes.py).
 #   metrics_retention_days     the only setting that deletes `cycle_logs`, which
 #                              is the source of record for every metric and
@@ -113,7 +114,7 @@ def coerce_event_log_retention_days(raw: str | None) -> int:
 def coerce_cycle_log_retention_days(raw: str | None) -> int:
     """Coerce a stored ``cycle_log_retention_days`` value to ``[1, MAX]``.
 
-    Zero is not meaningful for the display window (a zero-day Cycle History tab
+    Zero is not meaningful for the display window (a zero-day Cycles tab
     would show nothing over data that is still there), so unlike its metrics
     counterpart this clamps to 1.
     """
@@ -2129,13 +2130,29 @@ async def close_cycle_log(
     await conn.commit()
 
 
-async def get_cycle_logs(
-    conn: aiosqlite.Connection,
-    limit: int = 50,
-    offset: int = 0,
+# How a cycle ended, as one word (Logs page Cycles tab: outcome filter and
+# facet). Mirrors the frontend's `outcomeOf`: a cycle with no `ended_at` is
+# still running; any other reason than the three known ones is "other".
+CYCLE_OUTCOMES = ("active", "completed", "timeout", "aborted", "other")
+_CYCLE_OUTCOME_EXPR = """CASE
+    WHEN cycle_logs.ended_at IS NULL THEN 'active'
+    WHEN cycle_logs.ended_reason = 'completed' THEN 'completed'
+    WHEN cycle_logs.ended_reason = 'timeout' THEN 'timeout'
+    WHEN cycle_logs.ended_reason LIKE 'aborted%' THEN 'aborted'
+    ELSE 'other'
+END"""
+
+
+def _cycle_log_where(
+    *,
     since: str | None = None,
     until: str | None = None,
-) -> list[CycleLog]:
+    modes: list[str] | None = None,
+    outcomes: list[str] | None = None,
+    thermostats: list[str] | None = None,
+    room_ids: list[str] | None = None,
+) -> tuple[str, list]:
+    """WHERE clause shared by the cycle listing and its per-day counts."""
     conditions: list[str] = []
     params: list = []
     if since:
@@ -2144,7 +2161,41 @@ async def get_cycle_logs(
     if until:
         conditions.append("started_at <= ?")
         params.append(until)
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    if modes:
+        conditions.append(_in_clause("mode", modes, params))
+    if outcomes:
+        conditions.append(_in_clause(_CYCLE_OUTCOME_EXPR, outcomes, params))
+    if thermostats:
+        conditions.append(_in_clause("thermostat_entity_id", thermostats, params))
+    if room_ids:
+        sub = _in_clause("rcs.room_id", room_ids, params)
+        conditions.append(
+            "EXISTS (SELECT 1 FROM room_cycle_states rcs "
+            f"WHERE rcs.cycle_id = cycle_logs.id AND {sub})"
+        )
+    return (f"WHERE {' AND '.join(conditions)}" if conditions else ""), params
+
+
+async def get_cycle_logs(
+    conn: aiosqlite.Connection,
+    limit: int = 50,
+    offset: int = 0,
+    since: str | None = None,
+    until: str | None = None,
+    *,
+    modes: list[str] | None = None,
+    outcomes: list[str] | None = None,
+    thermostats: list[str] | None = None,
+    room_ids: list[str] | None = None,
+) -> list[CycleLog]:
+    where, params = _cycle_log_where(
+        since=since,
+        until=until,
+        modes=modes,
+        outcomes=outcomes,
+        thermostats=thermostats,
+        room_ids=room_ids,
+    )
     params += [limit, offset]
     async with conn.execute(
         f"SELECT * FROM cycle_logs {where} ORDER BY started_at DESC LIMIT ? OFFSET ?",
@@ -2152,6 +2203,55 @@ async def get_cycle_logs(
     ) as cur:
         rows = await cur.fetchall()
     return [_row_to_cycle_log(r) for r in rows]
+
+
+async def count_cycle_logs(
+    conn: aiosqlite.Connection,
+    since: str,
+    until: str,
+    **filters: Any,
+) -> tuple[int, int]:
+    """(cycles, seconds of runtime) started in ``[since, until]`` under the
+    same filters as :func:`get_cycle_logs` — one day of the Cycles-tab strip.
+    A running cycle counts up to now."""
+    where, params = _cycle_log_where(since=since, until=until, **filters)
+    async with conn.execute(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(MAX(0, CAST(ROUND(("
+        "julianday(COALESCE(ended_at, ?)) - julianday(started_at)) * 86400) AS INTEGER))), 0)"
+        f" AS secs FROM cycle_logs {where}",
+        [datetime.now(UTC).replace(tzinfo=None).isoformat(), *params],
+    ) as cur:
+        row = await cur.fetchone()
+    assert row is not None  # an aggregate always yields one row
+    return int(row["n"]), int(row["secs"])
+
+
+async def cycle_log_facets(
+    conn: aiosqlite.Connection, since: str, until: str
+) -> dict[str, dict[str, int]]:
+    """Counts per value of each Cycles-tab filter (mode, outcome, thermostat,
+    room) for the cycles started in ``[since, until]``. A cycle counts once
+    under every room that took part in it."""
+    out: dict[str, dict[str, int]] = {}
+    for facet, expr in (
+        ("mode", "mode"),
+        ("outcome", _CYCLE_OUTCOME_EXPR),
+        ("thermostat", "thermostat_entity_id"),
+    ):
+        async with conn.execute(
+            f"SELECT {expr} AS v, COUNT(*) AS n FROM cycle_logs "
+            "WHERE started_at >= ? AND started_at <= ? GROUP BY v",
+            (since, until),
+        ) as cur:
+            out[facet] = {str(r["v"]): r["n"] for r in await cur.fetchall()}
+    async with conn.execute(
+        "SELECT rcs.room_id AS v, COUNT(DISTINCT rcs.cycle_id) AS n "
+        "FROM room_cycle_states rcs JOIN cycle_logs ON cycle_logs.id = rcs.cycle_id "
+        "WHERE started_at >= ? AND started_at <= ? GROUP BY rcs.room_id",
+        (since, until),
+    ) as cur:
+        out["room"] = {str(r["v"]): r["n"] for r in await cur.fetchall()}
+    return out
 
 
 async def purge_cycle_logs(conn: aiosqlite.Connection, older_than_days: int) -> int:
@@ -3597,8 +3697,11 @@ async def update_mcp_token_scope(conn: aiosqlite.Connection, token_id: str, scop
 # Event log
 # ---------------------------------------------------------------------------
 
-_EVENT_LOG_MAX = 5000
-_TRIM_EVERY = 100  # trim only every N inserts to avoid per-insert scans
+# There is no row cap on event_log: a busy house writes thousands of rows a
+# day, and the Logs page browses whole days, so a count cap (it was 5000
+# rows, #299) silently emptied the older days of the strip. The only bound is
+# the day-based retention purge (`event_log_retention_days`,
+# `purge_event_logs`), which the operator sets on the Logs page.
 
 
 async def insert_event_log(
@@ -3609,28 +3712,75 @@ async def insert_event_log(
     message: str,
     details: str | None,
 ) -> int:
-    """Insert an event log row and return its rowid. Trims to _EVENT_LOG_MAX periodically."""
+    """Insert an event log row and return its rowid."""
     async with conn.execute(
         "INSERT INTO event_log(timestamp,level,category,message,details) VALUES(?,?,?,?,?)",
         (timestamp, level, category, message, details),
     ) as cur:
         rowid = cur.lastrowid
     await conn.commit()
-    # Periodic trim — avoid subquery overhead on every insert. Demo rows
-    # (details JSON carries "demo": true — the Live Feed counterpart of the
-    # demo- cycle-id prefix, Issue #442) are exempt: they are seeded once with
-    # the oldest ids/timestamps and would otherwise be the first rows trimmed.
-    if rowid and rowid % _TRIM_EVERY == 0:
-        await conn.execute(
-            """DELETE FROM event_log WHERE id < (
-                SELECT MIN(id) FROM (
-                    SELECT id FROM event_log ORDER BY id DESC LIMIT ?
-                )
-            ) AND COALESCE(json_extract(details, '$.demo'), 0) != 1""",
-            (_EVENT_LOG_MAX,),
-        )
-        await conn.commit()
     return rowid or 0
+
+
+# The room an event is about (Logs page room filter + facet). Engine/reconcile
+# events name the room directly (`room_id` in details); vent, sensor and
+# presence events name an entity instead, so map that entity back to the room
+# it is assigned to *today*. An event about an entity that has since been
+# unassigned has no room — it still shows when no room filter is set.
+_EVENT_ROOM_EXPR = """COALESCE(
+    json_extract(event_log.details, '$.room_id'),
+    (SELECT room_id FROM room_vents
+       WHERE entity_id = json_extract(event_log.details, '$.entity_id') LIMIT 1),
+    (SELECT room_id FROM room_sensors
+       WHERE entity_id = json_extract(event_log.details, '$.entity_id') LIMIT 1),
+    (SELECT room_id FROM room_presence_sensors
+       WHERE entity_id = json_extract(event_log.details, '$.entity_id') LIMIT 1)
+)"""
+_EVENT_THERMOSTAT_EXPR = "json_extract(event_log.details, '$.thermostat')"
+
+
+def _like_escape(text: str) -> str:
+    """Escape LIKE wildcards so a search for ``50%`` matches the literal text."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _in_clause(expr: str, values: list[str], params: list) -> str:
+    params.extend(values)
+    return f"{expr} IN ({','.join('?' * len(values))})"
+
+
+def _event_log_where(
+    *,
+    categories: list[str] | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    levels: list[str] | None = None,
+    q: str | None = None,
+    thermostats: list[str] | None = None,
+    room_ids: list[str] | None = None,
+) -> tuple[str, list]:
+    """WHERE clause shared by the event listing and its per-day counts, so the
+    day strip counts exactly the rows the list would show."""
+    conditions: list[str] = []
+    params: list = []
+    if categories:
+        conditions.append(_in_clause("category", categories, params))
+    if since:
+        conditions.append("timestamp >= ?")
+        params.append(since)
+    if until:
+        conditions.append("timestamp <= ?")
+        params.append(until)
+    if levels:
+        conditions.append(_in_clause("level", levels, params))
+    if q:
+        conditions.append("message LIKE ? ESCAPE '\\'")
+        params.append(f"%{_like_escape(q)}%")
+    if thermostats:
+        conditions.append(_in_clause(_EVENT_THERMOSTAT_EXPR, thermostats, params))
+    if room_ids:
+        conditions.append(_in_clause(_EVENT_ROOM_EXPR, room_ids, params))
+    return (f"WHERE {' AND '.join(conditions)}" if conditions else ""), params
 
 
 async def get_event_logs(
@@ -3641,23 +3791,24 @@ async def get_event_logs(
     since: str | None = None,
     until: str | None = None,
     levels: list[str] | None = None,
+    *,
+    categories: list[str] | None = None,
+    q: str | None = None,
+    thermostats: list[str] | None = None,
+    room_ids: list[str] | None = None,
 ) -> list[dict]:
-    conditions: list[str] = []
-    params: list = []
+    cats = list(categories or [])
     if category:
-        conditions.append("category=?")
-        params.append(category)
-    if since:
-        conditions.append("timestamp >= ?")
-        params.append(since)
-    if until:
-        conditions.append("timestamp <= ?")
-        params.append(until)
-    if levels:
-        placeholders = ",".join("?" * len(levels))
-        conditions.append(f"level IN ({placeholders})")
-        params.extend(levels)
-    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        cats.append(category)
+    where, params = _event_log_where(
+        categories=cats or None,
+        since=since,
+        until=until,
+        levels=levels,
+        q=q,
+        thermostats=thermostats,
+        room_ids=room_ids,
+    )
     params += [limit, offset]
     async with conn.execute(
         f"SELECT * FROM event_log {where} ORDER BY id DESC LIMIT ? OFFSET ?",
@@ -3677,10 +3828,48 @@ async def get_event_logs(
     ]
 
 
+async def count_event_logs_by_level(
+    conn: aiosqlite.Connection,
+    since: str,
+    until: str,
+    **filters: Any,
+) -> dict[str, int]:
+    """Rows per level in ``[since, until]`` under the same filters as
+    :func:`get_event_logs` (one day of the Logs page day strip)."""
+    where, params = _event_log_where(since=since, until=until, **filters)
+    async with conn.execute(
+        f"SELECT level, COUNT(*) AS n FROM event_log {where} GROUP BY level", params
+    ) as cur:
+        return {r["level"]: r["n"] for r in await cur.fetchall()}
+
+
+async def event_log_facets(
+    conn: aiosqlite.Connection, since: str, until: str
+) -> dict[str, dict[str, int]]:
+    """Counts per value of each Logs-page filter (level, category, thermostat,
+    room) for the rows in ``[since, until]``, unfiltered otherwise, so the
+    filter sheet can show what there is to filter before anything is picked.
+    Rows with no thermostat / room are not counted under those facets."""
+    out: dict[str, dict[str, int]] = {}
+    for facet, expr in (
+        ("level", "level"),
+        ("category", "category"),
+        ("thermostat", _EVENT_THERMOSTAT_EXPR),
+        ("room", _EVENT_ROOM_EXPR),
+    ):
+        async with conn.execute(
+            f"SELECT {expr} AS v, COUNT(*) AS n FROM event_log "
+            "WHERE timestamp >= ? AND timestamp <= ? AND v IS NOT NULL GROUP BY v",
+            (since, until),
+        ) as cur:
+            out[facet] = {str(r["v"]): r["n"] for r in await cur.fetchall()}
+    return out
+
+
 async def purge_event_logs(conn: aiosqlite.Connection, older_than_days: int) -> int:
     """Delete event logs older than N days. Returns number of rows deleted.
 
-    Demo rows (details JSON carries ``"demo": true`` — the Live Feed
+    Demo rows (details JSON carries ``"demo": true`` — the Events feed
     counterpart of the ``demo-`` cycle-id prefix, Issue #442) are exempt: they
     live in a fixed past window that retention would otherwise delete on the
     next purge pass, and they are wiped/rewritten wholesale by

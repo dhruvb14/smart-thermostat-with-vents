@@ -983,7 +983,7 @@ class TestTickEngine:
 
     @pytest.mark.asyncio
     async def test_tick_exception_written_to_event_logger(self):
-        """Issue #57: tick failures must surface to the UI Live Feed, not just
+        """Issue #57: tick failures must surface to the UI Events feed, not just
         container logs. Scheduler mirrors the exception to event_logger so the
         user can see vent/HA errors from inside the app."""
         from backend.event_logger import EventLogger
@@ -1054,7 +1054,7 @@ class TestTickEngine:
 
     @pytest.mark.asyncio
     async def test_pretick_db_error_exhausts_retries_and_logs(self):
-        """A persistent pre-tick failure surfaces to the Live Feed after the
+        """A persistent pre-tick failure surfaces to the Events feed after the
         retries are exhausted, rather than being swallowed silently. (#286)"""
         from backend.event_logger import EventLogger
 

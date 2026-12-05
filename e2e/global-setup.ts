@@ -386,11 +386,11 @@ async function seedRoomStatusFixtures(haReachable: boolean): Promise<void> {
 
 // ── Demo metrics + logs seeding (Issue #442) ─────────────────────────────────
 //
-// The Metrics-page charts AND the Logs page (Live Feed + Cycle History) render
+// The Metrics-page charts AND the Logs page (Events + Cycles tabs) render
 // real pixels in the golden screenshots, fed by a deterministic demo dataset
 // in a fixed past week (2025-06-01 → 2025-06-07 — the same window the frontend
 // pins those pages to under CI, see frontend/src/ci.tsx CI_METRICS_RANGE /
-// CI_LOGS_RANGE). The seed endpoint is a pure function of its inputs, and
+// CI_LOGS_DAYS). The seed endpoint is a pure function of its inputs, and
 // reseeding replaces the demo rows wholesale, so both screenshot passes
 // (update → verify) see identical data even though the live engine keeps
 // logging its own (current-dated, out-of-window) cycles and events.

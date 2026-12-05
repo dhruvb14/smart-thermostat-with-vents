@@ -1,6 +1,6 @@
 ---
 name: plenum-diagnostics-and-tooling
-description: How to MEASURE Plenum's runtime behavior instead of eyeballing it — the SQLite app.db schema with copy-pasteable diagnostic queries, the Logs page (Live Feed / Cycle History) and event-logger categories, what every Metrics chart actually computes (duty cycle, degree-minutes, overshoot histogram, time-to-target), the live-state endpoints and /ws stream, and ready-to-run scripts (cycle_report, overshoot_stats, event_tail, hvac_quality, ws_watch) for cycle reports and HVAC-quality analysis (short-cycling, oscillation, chronic overshoot, drifting rooms). Load when you need numbers, history, or evidence about what the system did.
+description: How to MEASURE Plenum's runtime behavior instead of eyeballing it — the SQLite app.db schema with copy-pasteable diagnostic queries, the Logs page (Events / Cycles day views) and event-logger categories, what every Metrics chart actually computes (duty cycle, degree-minutes, overshoot histogram, time-to-target), the live-state endpoints and /ws stream, and ready-to-run scripts (cycle_report, overshoot_stats, event_tail, hvac_quality, ws_watch) for cycle reports and HVAC-quality analysis (short-cycling, oscillation, chronic overshoot, drifting rooms). Load when you need numbers, history, or evidence about what the system did.
 ---
 
 # Plenum diagnostics and tooling
@@ -71,7 +71,7 @@ Jargon used below (one-line definitions; theory in `hvac-zoning-reference`):
 | `cycle_temp_samples` | one temp reading per engine tick (60 s) per active room | `cycle_id`, `room_id`, `timestamp`, `room_temp`, `thermostat_temp`, `setpoint` |
 | `cycle_setpoint_history` | one setpoint command | `cycle_id`, `timestamp`, `setpoint`, `reason` |
 | `cycle_vent_events` | one cycle-boundary vent action | `cycle_id`, `timestamp`, `entity_id`, `room_id`, `action`, `reason` |
-| `event_log` | one Live-Feed row (ring buffer, max 5000 rows, trimmed every 100 inserts) | `id`, `timestamp`, `level`, `category`, `message`, `details` (JSON) |
+| `event_log` | one Events-tab row (no row cap; bounded only by the day-based retention purge) | `id`, `timestamp`, `level`, `category`, `message`, `details` (JSON) |
 | `room_overrides` | one active manual override per room | PK `room_id`, `target_temp`, `expires_at` |
 | `presence_holdover_state` | one active holdover per room | PK `room_id`, `last_detected_at`, `expires_at` |
 | `presence_suppression` | one active "clear presence" suppression per room (#439) — while a row exists, presence demand is ignored until every presence sensor for the room reads off | PK `room_id`, `cleared_at` |
@@ -194,15 +194,22 @@ the engine as of v0.35.0** — don't expect those rows in fresh data.
 
 ## 2. The Logs page and the event logger
 
-The **Logs** page (`frontend/src/pages/Logs.tsx`) has three tabs: **Live
-Feed**, **Cycle History**, **Retention**.
+The **Logs** page (`frontend/src/pages/Logs.tsx`) has three tabs: **Events**,
+**Cycles**, **Retention**. Both log tabs show ONE house-local day at a time
+(14-day strip, pinned day header, Filters sheet with per-day counts). The
+list scrolls infinitely: 200 rows per page, and when the list's end comes
+within 800px of the viewport an IntersectionObserver loads the next page, then
+the day before under its own header (the "Load more" / "Continue to …" buttons
+stay as the keyboard fallback). The shared pieces live in
+`frontend/src/components/LogDayBrowser.tsx` and `frontend/src/logDays.ts`.
 
-### Live Feed = `event_log` + `/ws`
+### Events tab = `event_log` + `/ws`
 
 `EventLogger.log(level, category, message, details)`
 (`backend/event_logger.py`) writes an `event_log` row **and** broadcasts it as
-a `log_event` WS frame — so the Live Feed and the DB table are the same data.
-Rows never raise; a failed DB write still broadcasts.
+a `log_event` WS frame — so the Events tab and the DB table are the same data.
+WS pushes are applied only while today is the selected day and the feed is not
+paused. Rows never raise; a failed DB write still broadcasts.
 
 Categories actually emitted (verified by grepping every `.log(`/`emit(` call site, v0.35.0):
 
@@ -217,28 +224,39 @@ Categories actually emitted (verified by grepping every `.log(`/`emit(` call sit
 | `dev` | ha_client | Dev-Mode simulated HA calls |
 | `reconcile` | cycle_engine | periodic reconciliation pass results |
 
-The UI filter list at `Logs.tsx:850` — `CATEGORIES = ["all","system","api","engine","presence","ha","dev","reconcile"]`
-— is **missing `auth`**: auth events still land in `event_log` and the Live
-Feed under "all", but there's no dedicated filter chip for them (see
-`suspected_bugs`). Levels: `info`/`warning`/`error`.
+The UI category list is `CATEGORIES` in `Logs.tsx` (`"all"` first, every
+category above included — `test_event_log_categories.py` pins the parity).
+Levels: `info`/`warning`/`error`.
 
 REST equivalent (same filters the UI uses):
 ```bash
-curl 'http://<host>:8099/api/logs/events?category=engine&level=warning,error&limit=50'
+curl 'http://<host>:8099/api/logs/events?category=engine,presence&level=warning,error&q=stale&room=<room_id>&limit=50'
+curl 'http://<host>:8099/api/logs/events/summary?start=2026-11-22&end=2026-12-05&day=2026-12-05'
 ```
-Params: `limit`, `offset`, `category`, `since`, `until` (ISO UTC), `level` (comma-separated).
+Params: `limit`, `offset`, `since`, `until` (ISO UTC), and the filters
+`category`, `level`, `thermostat`, `room` (all comma-separated) plus `q`
+(literal, case-insensitive substring of the message). `room` matches
+`details.room_id` or a vent/sensor/presence `details.entity_id` mapped to that
+room. The summary takes house-local `start`/`end`/`day` (YYYY-MM-DD, default
+the last 14 days, max 92) and returns per-day counts (filtered `total` plus
+unfiltered `all`, split by level) and the selected day's facet counts.
 
-Retention: `event_log` is trimmed to **5000 rows** (`db.py:_EVENT_LOG_MAX`)
-every 100th insert, plus a purge job driven by `event_log_retention_days`
+Retention: `event_log` has **no row cap** (the old 5000-row trim, #299, was
+removed because it emptied older days of the Logs strip on a busy house); the
+only bound is the purge job driven by `event_log_retention_days`
 (default 7; Retention tab / `GET,POST /api/settings/log-retention`). Cycle
 logs purge via **`metrics_retention_days`** (default 365, `0` = keep forever),
-NOT `cycle_log_retention_days` — since #617 that one is only the Cycle History
+NOT `cycle_log_retention_days` — since #617 that one is only the Cycles-tab
 *display* window and deletes nothing.
 
-### Cycle History drilldown
+### Cycles tab drilldown
 
 - List: `GET /api/logs?limit=&offset=&since=&until=` → `cycle_logs` rows plus a
   `had_overflow` badge flag (true when any `room_cycle_states.role='overflow'`).
+  Filters: `mode`, `outcome` (`active|completed|timeout|aborted|other`),
+  `thermostat`, `room` (any cycle the room took part in), comma-separated.
+- Day strip: `GET /api/logs/summary?start=&end=&day=` → per-day cycle counts
+  and runtime seconds, plus mode/outcome/thermostat/room facet counts.
 - Drilldown: `GET /api/logs/{cycle_id}/detail` → the cycle + per-room
   states (target, reached_at, vent_closed_at, trigger_detail, role) + all
   vent events + setpoint history.
@@ -402,14 +420,14 @@ Facts re-verified 2026-09-01 against v0.35.0 source (originally verified
 inventory and behavior unchanged). Re-verification commands (repo root):
 
 - Schema / DDL: `grep -n "CREATE TABLE" smart_vent/backend/db.py` (`SCHEMA` spans lines 43–322 as of 2026-09) and `grep -n "^MIGRATIONS" smart_vent/backend/db.py` (renamed from `_MIGRATIONS`; the tuple starts at line 742). If tables/columns change, rebuild the scripts' expectations.
-- Event categories: `grep -rn -A2 '\.log($' smart_vent/backend --include="*.py" | grep -v tests | grep -oE '"\w+"'` for the `EventLogger.log()` call sites, plus `grep -n 'await emit(' smart_vent/backend/api/routes.py` for the routes-layer wrapper — currently engine, system, api, auth, ha, presence, dev, reconcile; UI filter list at `smart_vent/frontend/src/pages/Logs.tsx:850` (still missing `auth` as of 2026-09 — see suspected-bug note above).
+- Event categories: `grep -rn -A2 '\.log($' smart_vent/backend --include="*.py" | grep -v tests | grep -oE '"\w+"'` for the `EventLogger.log()` call sites, plus `grep -n 'await emit(' smart_vent/backend/api/routes.py` for the routes-layer wrapper — currently engine, system, api, auth, ha, presence, dev, reconcile; UI list is `CATEGORIES` in `smart_vent/frontend/src/pages/Logs.tsx` (includes `auth` since the #373 follow-up; parity enforced by `test_event_log_categories.py`).
 - `ended_reason` values: `grep -n '_abort_cycle(conn, reason=\|_terminate_cycle(conn, reason=' smart_vent/backend/engine/cycle_engine.py`.
 - Vent-event actions: `grep -n 'insert_cycle_vent_event' smart_vent/backend/engine/cycle_engine.py` then read each call's action string. `closed_at_end` still has no emit site → if one appears, update §1. `reopened_drift` (#503) was added since the 2026-07-04 pass.
 - Degree-minutes NULL-sample caveat: `grep -rn insert_cycle_temp_sample smart_vent/backend --include='*.py' | grep -v tests` — still one call site (per-room) as of v0.35.0; recheck whether a thermostat-level (`room_id=None`) writer was added.
 - WS event types: `grep -rn "_broadcast(\"" smart_vent/backend/scheduler.py smart_vent/backend/engine/cycle_engine.py` — `mqtt_enabled_changed` (#519) and `theme_changed` (#458) were added since the 2026-07-04 pass.
 - Eco Mode impact chart: `grep -n "^async def compute_eco_impact" smart_vent/backend/db.py` (#442) — added since the 2026-07-04 pass, was missing from the Metrics chart table.
 - Metrics endpoints & chart list: `grep -n '@routes.get("/api/metrics' smart_vent/backend/api/routes.py`; `docs/metrics.md`.
-- Constants: event-log cap `grep -n _EVENT_LOG_MAX smart_vent/backend/db.py` (5000); staleness default `grep -n "SENSOR_STALE_AFTER_MIN" smart_vent/backend/engine/cycle_engine.py` (30.0, now at line 56); ports `grep -n 8099 smart_vent/config.yaml`.
+- Constants: staleness default `grep -n "SENSOR_STALE_AFTER_MIN" smart_vent/backend/engine/cycle_engine.py` (30.0, now at line 56); ports `grep -n 8099 smart_vent/config.yaml`.
 - Scripts smoke test: build a throwaway DB by extracting `SCHEMA`/`MIGRATIONS` from `db.py` via `ast.literal_eval`, seed a few cycles, and run each script against it (this is how they were validated; they were **not** run against a production DB).
 
 Known limits (as of 2026-07, re-checked 2026-09 — still true): scripts' `--days` filters compare against UTC

@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTimeZone, useUnit } from "../contexts";
-import { instantAgo } from "../time";
-import Time, { ZoneHint } from "../components/Time";
-import { ciPinned, CI_LOGS_RANGE } from "../ci";
+import { addDays, zonedDayBounds } from "../time";
+import Time from "../components/Time";
+import { ciPinned, CI_LOGS_DAYS } from "../ci";
 import ConfirmDialog from "../components/ConfirmDialog";
 import Alert from "../components/Alert";
 import {
+  ActiveFilterChips,
+  DayHeader,
+  DayStrip,
+  FilterSheet,
+  type StripDay,
+} from "../components/LogDayBrowser";
+import {
+  countLabel,
+  mergeOptions,
+  noonOf,
+  pickedCount,
+  pickedValues,
+  togglePicked,
+  type FilterGroup,
+  type Picked,
+  type PickedFilters,
+} from "../logDays";
+import {
   getLogs,
   getEventLogs,
+  getEventLogSummary,
+  getCycleLogSummary,
   clearEventLogs,
   getLogRetention,
   setLogRetention,
@@ -17,101 +37,265 @@ import {
   getCycleTempSamples,
   connectWS,
   type CycleLog,
+  type CycleLogSummary,
   type CycleDetail,
   type CycleTempSample,
   type EventLogEntry,
+  type EventLogSummary,
   type LogRetentionSettings,
 } from "../api";
 
 // ---------------------------------------------------------------------------
-// Shared: time-window helpers
+// Shared: one house-local day at a time (round-2 Logs redesign)
 // ---------------------------------------------------------------------------
+//
+// Both tabs show ONE day, picked from a strip of per-day counts, newest row
+// first, under a header that sticks to the top while that day's rows scroll
+// past. A day with thousands of rows loads a page at a time; when a day runs
+// out, "Continue to <the day before>" appends the previous day under its own
+// header, so scrolling on reads backwards through time without losing track
+// of which day a row belongs to.
 
-type TimePreset = "1h" | "6h" | "24h" | "7d" | "custom";
+/** Rows fetched per request. */
+const PAGE_SIZE = 200;
+/** How many days the strip shows, today included. */
+const STRIP_DAYS = 14;
+// Start the next page this far before the bottom of the list scrolls into view.
+const AUTO_LOAD_MARGIN = "0px 0px 800px 0px";
 
-const PRESETS: { label: string; value: TimePreset }[] = [
-  { label: "1h", value: "1h" },
-  { label: "6h", value: "6h" },
-  { label: "24h", value: "24h" },
-  { label: "7d", value: "7d" },
-  { label: "Custom", value: "custom" },
-];
-
-function presetToSince(preset: TimePreset): string | undefined {
-  if (preset === "custom") return undefined;
-  const ms: Record<string, number> = { "1h": 1, "6h": 6, "24h": 24, "7d": 168 };
-  return instantAgo(ms[preset] * 3_600_000);
+// Offset pagination can re-fetch rows that are already displayed once new rows
+// are inserted at the head (a new event/cycle, locally via WS or in the DB),
+// because the offset window slides. Merge by `id` so an overlapping page never
+// produces visible duplicates (or React duplicate-key warnings). (Issue #302)
+function mergeUniqueById<T extends { id?: string | number }>(
+  incoming: readonly T[],
+  existing: readonly T[],
+  where: "front" | "back"
+): T[] {
+  const seen = new Set<string | number | undefined>(
+    existing.map((x) => x.id).filter((id) => id != null)
+  );
+  // An id-less row is never in `seen`, so it is always kept.
+  const fresh = incoming.filter((x) => !seen.has(x.id));
+  return where === "front" ? [...fresh, ...existing] : [...existing, ...fresh];
 }
 
-// ---------------------------------------------------------------------------
-// Shared: time-window controls
-// ---------------------------------------------------------------------------
+interface DaySection<T> {
+  day: string;
+  rows: T[];
+  hasMore: boolean;
+  loading: boolean;
+}
 
-function TimeWindowControls({
-  preset,
-  customFrom,
-  customTo,
-  onPreset,
-  onCustomFrom,
-  onCustomTo,
-  onApply,
-}: {
-  preset: TimePreset;
-  customFrom: string;
-  customTo: string;
-  onPreset: (p: TimePreset) => void;
-  onCustomFrom: (v: string) => void;
-  onCustomTo: (v: string) => void;
-  onApply?: () => void;
-}) {
+/**
+ * The loaded days of one tab: the picked day first, then any older days the
+ * user continued into. `fetchPage` must be stable for a given filter set
+ * (useCallback); a new `resetKey` (day or filters changed) starts over.
+ */
+function useDaySections<T extends { id?: string | number }>(
+  day: string,
+  resetKey: string,
+  fetchPage: (day: string, offset: number) => Promise<T[]>
+) {
+  const [sections, setSections] = useState<DaySection<T>[]>([]);
+  // Bumped by every reset: a response for an older reset is dropped, so a
+  // slow stale fetch can't overwrite fresher data. (Issue #302)
+  const generation = useRef(0);
+
+  const patch = (gen: number, target: string, fn: (s: DaySection<T>) => DaySection<T>) => {
+    if (gen !== generation.current) return;
+    setSections((prev) => prev.map((s) => (s.day === target ? fn(s) : s)));
+  };
+
+  const fetchInto = (gen: number, target: string, offset: number) =>
+    fetchPage(target, offset)
+      .then((rows) =>
+        patch(gen, target, (s) => ({
+          ...s,
+          rows: mergeUniqueById(rows, s.rows, "back"),
+          hasMore: rows.length === PAGE_SIZE,
+          loading: false,
+        }))
+      )
+      .catch(() => patch(gen, target, (s) => ({ ...s, hasMore: false, loading: false })));
+
+  useEffect(() => {
+    const gen = ++generation.current;
+    setSections([{ day, rows: [], hasMore: false, loading: true }]);
+    void fetchInto(gen, day, 0);
+    // Re-running only when the day or the filters change is the point: the
+    // pagination callbacks below extend the same generation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, resetKey]);
+
+  const loadMore = (target: DaySection<T>) => {
+    const gen = generation.current;
+    setSections((prev) => prev.map((s) => (s.day === target.day ? { ...s, loading: true } : s)));
+    void fetchInto(gen, target.day, target.rows.length);
+  };
+
+  const continueTo = (older: string) => {
+    const gen = generation.current;
+    setSections((prev) => [...prev, { day: older, rows: [], hasMore: false, loading: true }]);
+    void fetchInto(gen, older, 0);
+  };
+
+  /** Put a live row at the top of `target`'s day, unless it is already shown. */
+  const prepend = (target: string, row: T) =>
+    setSections((prev) =>
+      prev.map((s) =>
+        s.day === target && !s.rows.some((r) => r.id === row.id)
+          ? { ...s, rows: [row, ...s.rows] }
+          : s
+      )
+    );
+
+  return { sections, loadMore, continueTo, prepend };
+}
+
+/** "Wednesday" — the name a "Continue to …" button gives the day before. */
+function weekdayName(tz: ReturnType<typeof useTimeZone>, day: string): string {
+  return tz.format(noonOf(tz, day), "date", { weekday: "long" });
+}
+
+/** The day strip's window and the picked day, pinned to the demo week under CI. */
+function useDayRange() {
+  const tz = useTimeZone();
+  const [today] = useState(() => ciPinned(tz.today(), CI_LOGS_DAYS.end));
+  const [first] = useState(() => ciPinned(addDays(today, 1 - STRIP_DAYS), CI_LOGS_DAYS.start));
+  const [day, setDay] = useState(today);
+  // The strip and the header only offer days inside [first, today].
+  return { tz, today, first, day, pick: setDay };
+}
+
+/**
+ * Call `onVisible` once when the returned ref's element scrolls within
+ * `AUTO_LOAD_MARGIN` of the viewport — the infinite scroll behind a
+ * section's "Load more" / "Continue to …" button. The button stays as the
+ * keyboard and no-IntersectionObserver path; it unmounts while its fetch
+ * runs and a fresh one (with a fresh observer) mounts when the next page is
+ * in, so each page triggers at most one load.
+ */
+function useWhenVisible<E extends Element>(onVisible: () => void) {
+  const ref = useRef<E>(null);
+  const callback = useRef(onVisible);
+  useEffect(() => {
+    callback.current = onVisible;
+  });
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          callback.current();
+        }
+      },
+      { rootMargin: AUTO_LOAD_MARGIN }
+    );
+    io.observe(ref.current!);
+    return () => io.disconnect();
+  }, []);
+  return ref;
+}
+
+/** A tail button that also fires on its own when it scrolls into view. */
+function AutoButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  const ref = useWhenVisible<HTMLButtonElement>(onClick);
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: ".4rem", alignItems: "center" }}>
-      <span className="text-sm text-muted" style={{ marginRight: ".25rem" }}>
-        Window:
-      </span>
-      {PRESETS.map((p) => (
-        <button
-          key={p.value}
-          className={`btn btn-sm ${preset === p.value ? "btn-primary" : "btn-secondary"}`}
-          onClick={() => onPreset(p.value)}
-        >
-          {p.label}
-        </button>
-      ))}
-      {preset === "custom" && (
-        <>
-          <input
-            type="datetime-local"
-            className="form-control form-control-sm"
-            style={{ width: "auto" }}
-            value={customFrom}
-            onChange={(e) => onCustomFrom(e.target.value)}
-          />
-          <span className="text-sm text-muted">to</span>
-          <input
-            type="datetime-local"
-            className="form-control form-control-sm"
-            style={{ width: "auto" }}
-            value={customTo}
-            onChange={(e) => onCustomTo(e.target.value)}
-          />
-          <ZoneHint />
-          <button
-            className="btn btn-sm btn-primary"
-            onClick={onApply}
-            disabled={!customFrom || !customTo}
-          >
-            Apply
-          </button>
-        </>
-      )}
+    <div className="log-tail">
+      <button ref={ref} className="btn btn-secondary btn-sm" onClick={onClick}>
+        {children}
+      </button>
     </div>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Cycle History tab
-// ---------------------------------------------------------------------------
+/** A section's tail: load the rest of the day, then continue into the day before. */
+function SectionTail<T>({
+  section,
+  isLast,
+  first,
+  noun,
+  olderLabel,
+  onLoadMore,
+  onContinue,
+}: {
+  section: DaySection<T>;
+  isLast: boolean;
+  first: string;
+  noun: string;
+  olderLabel: string;
+  onLoadMore: () => void;
+  onContinue: () => void;
+}) {
+  if (section.loading) {
+    return (
+      <div className="loading">
+        <div className="spinner" /> Loading {noun}…
+      </div>
+    );
+  }
+  return (
+    <>
+      {section.rows.length === 0 && (
+        <div className="empty-state">
+          <p>No {noun} on this day.</p>
+        </div>
+      )}
+      {section.hasMore && <AutoButton onClick={onLoadMore}>Load more</AutoButton>}
+      {!section.hasMore && isLast && section.day > first && (
+        <AutoButton onClick={onContinue}>Continue to {olderLabel} ›</AutoButton>
+      )}
+    </>
+  );
+}
+
+/** The search box + "Filters" button + active-filter chips row. */
+function FilterBar({
+  search,
+  onSearch,
+  filters,
+  groups,
+  onOpen,
+  onRemove,
+  children,
+}: {
+  search?: string;
+  onSearch?: (q: string) => void;
+  filters: PickedFilters;
+  groups: FilterGroup[];
+  onOpen: () => void;
+  onRemove: (key: string, picked: Picked) => void;
+  children?: React.ReactNode;
+}) {
+  const n = pickedCount(filters);
+  return (
+    <div className="log-filter-bar">
+      <div className="log-filter-row">
+        {onSearch && (
+          <input
+            type="search"
+            className="form-control form-control-sm log-search"
+            placeholder="Search messages"
+            aria-label="Search messages"
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+          />
+        )}
+        <button
+          type="button"
+          className={`btn btn-sm ${n ? "btn-primary" : "btn-secondary"}`}
+          onClick={onOpen}
+        >
+          Filters{n ? ` · ${n}` : ""}
+        </button>
+        {children}
+      </div>
+      <ActiveFilterChips filters={filters} groups={groups} onRemove={onRemove} />
+    </div>
+  );
+}
 
 function duration(start: string, end: string | null): string {
   if (!end) return "running";
@@ -306,7 +490,8 @@ function TempChartModal({
   );
 }
 
-function LogRow({ log }: { log: CycleLog }) {
+function CycleCard({ log }: { log: CycleLog }) {
+  const tz = useTimeZone();
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<CycleDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -323,28 +508,36 @@ function LogRow({ log }: { log: CycleLog }) {
   }, [expanded, detail, loadingDetail, log.id]);
 
   const rooms = Object.values(log.rooms);
+  const hm = { hour: "numeric", minute: "2-digit" } as const;
+  const start = log.started_at + "Z";
+  const span = log.ended_at
+    ? `${tz.format(start, "time", hm)} – ${tz.format(log.ended_at + "Z", "time", hm)}`
+    : `${tz.format(start, "time", hm)} – now`;
 
   return (
-    <>
-      <tr style={{ cursor: "pointer" }} onClick={() => setExpanded((e) => !e)}>
-        <td className="font-mono" data-label="ID" style={{ fontSize: ".75rem" }}>
-          {log.id.slice(0, 8)}…
-        </td>
-        <td className="font-mono" data-label="Thermostat" style={{ fontSize: ".8rem" }}>
-          {log.thermostat_entity_id}
-        </td>
-        <td data-label="Mode">
+    <div className={`log-cycle card${expanded ? " expanded" : ""}`}>
+      <button
+        type="button"
+        className="log-cycle-head"
+        aria-expanded={expanded}
+        title={tz.tooltip(start)}
+        onClick={() => setExpanded((e) => !e)}
+      >
+        <span className="log-cycle-line">
           <span className={`badge badge-${log.mode === "cooling" ? "blue" : "orange"}`}>
             {log.mode}
           </span>
-        </td>
-        <td data-label="Outcome">
+          <strong>{span}</strong>
+          <span className="text-sm text-muted log-cycle-duration">
+            {duration(log.started_at, log.ended_at)}
+          </span>
+        </span>
+        <span className="log-cycle-line">
           <span className={`badge badge-${outcome.color}`}>{outcome.label}</span>
           {log.had_overflow && (
             <span
               className="badge badge-purple"
               title="Redirected surplus air into non-active rooms during a minimum-runtime hold"
-              style={{ marginLeft: ".35rem" }}
             >
               overflow
             </span>
@@ -353,37 +546,28 @@ function LogRow({ log }: { log: CycleLog }) {
             <span
               className="badge badge-green"
               title="Eco Mode relaxed at least one room's target based on the outdoor temperature"
-              style={{ marginLeft: ".35rem" }}
             >
               Eco Mode
             </span>
           )}
-        </td>
-        <td data-label="Started">
-          <Time value={log.started_at + "Z"} />
-        </td>
-        <td data-label="Ended">
-          {log.ended_at ? (
-            <Time value={log.ended_at + "Z"} />
-          ) : (
-            <span className="text-sm text-muted">—</span>
-          )}
-        </td>
-        <td data-label="Duration">{duration(log.started_at, log.ended_at)}</td>
-        <td data-label="Rooms">{rooms.length}</td>
-        <td data-label="Details">{expanded ? "▲" : "▼"}</td>
-      </tr>
+          <span className="text-sm text-muted log-cycle-rooms">
+            {rooms.length ? rooms.map((r) => r.name).join(", ") : "No rooms"} ·{" "}
+            <span className="font-mono">{log.thermostat_entity_id}</span>
+          </span>
+          <span aria-hidden="true" className="log-cycle-caret">
+            {expanded ? "▲" : "▼"}
+          </span>
+        </span>
+      </button>
       {expanded && (
-        <tr>
-          <td colSpan={9} style={{ background: "var(--gray-50)", padding: ".75rem 1rem" }}>
-            <CycleExpanded
-              log={log}
-              detail={detail}
-              loading={loadingDetail}
-              onShowChart={(id, name) => setChartRoom({ id, name })}
-            />
-          </td>
-        </tr>
+        <div className="log-cycle-body">
+          <CycleExpanded
+            log={log}
+            detail={detail}
+            loading={loadingDetail}
+            onShowChart={(id, name) => setChartRoom({ id, name })}
+          />
+        </div>
       )}
       {chartRoom && (
         <TempChartModal
@@ -393,7 +577,167 @@ function LogRow({ log }: { log: CycleLog }) {
           onClose={() => setChartRoom(null)}
         />
       )}
-    </>
+    </div>
+  );
+}
+
+const CYCLE_MODES = [
+  { value: "cooling", label: "Cooling" },
+  { value: "heating", label: "Heating" },
+];
+// Mirrors db.CYCLE_OUTCOMES (backend) and `outcomeOf` above.
+const CYCLE_OUTCOMES = [
+  { value: "active", label: "Active" },
+  { value: "completed", label: "Completed" },
+  { value: "timeout", label: "Timeout" },
+  { value: "aborted", label: "Aborted" },
+  { value: "other", label: "Other" },
+];
+
+function fmtRuntime(seconds: number): string {
+  const mins = Math.round(seconds / 60);
+  if (mins < 60) return `${mins} m`;
+  return `${Math.floor(mins / 60)} h ${mins % 60} m`;
+}
+
+function CyclesTab() {
+  const { tz, today, first, day, pick } = useDayRange();
+  const [filters, setFilters] = useState<PickedFilters>({});
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [summary, setSummary] = useState<CycleLogSummary | null>(null);
+
+  const apiFilters = useMemo(
+    () => ({
+      modes: pickedValues(filters, "mode"),
+      outcomes: pickedValues(filters, "outcome"),
+      thermostats: pickedValues(filters, "thermostat"),
+      rooms: pickedValues(filters, "room"),
+    }),
+    [filters]
+  );
+  const filterKey = JSON.stringify(apiFilters);
+
+  useEffect(() => {
+    let cancelled = false;
+    getCycleLogSummary({ start: first, end: today, day }, apiFilters)
+      .then((s) => !cancelled && setSummary(s))
+      .catch(() => !cancelled && setSummary(null));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, filterKey, refresh, first, today]);
+
+  const fetchPage = useCallback(
+    (d: string, offset: number) =>
+      getLogs({ limit: PAGE_SIZE, offset, ...zonedDayBounds(tz.zone, d), ...apiFilters }),
+    [tz.zone, apiFilters]
+  );
+  const { sections, loadMore, continueTo } = useDaySections<CycleLog>(
+    day,
+    `${filterKey}|${refresh}`,
+    fetchPage
+  );
+
+  const groups: FilterGroup[] = [
+    {
+      key: "mode",
+      title: "Mode",
+      options: mergeOptions(CYCLE_MODES, summary?.facets.mode, filters.mode),
+    },
+    {
+      key: "outcome",
+      title: "Outcome",
+      options: mergeOptions(CYCLE_OUTCOMES, summary?.facets.outcome, filters.outcome),
+    },
+    {
+      key: "thermostat",
+      title: "Thermostat",
+      options: mergeOptions([], summary?.facets.thermostat, filters.thermostat),
+    },
+    { key: "room", title: "Room", options: mergeOptions([], summary?.facets.room, filters.room) },
+  ];
+  const filtered = pickedCount(filters) > 0;
+  const byDay = new Map((summary?.days ?? []).map((d) => [d.date, d]));
+  const strip: StripDay[] = (summary?.days ?? []).map((d) => ({
+    date: d.date,
+    total: d.total,
+    all: d.all,
+  }));
+  const toggle = (key: string, p: Picked) => setFilters((f) => togglePicked(f, key, p));
+
+  return (
+    <div>
+      <div className="card log-controls">
+        {strip.length > 0 && (
+          <DayStrip
+            tz={tz}
+            days={strip}
+            selected={day}
+            today={today}
+            noun="cycles"
+            onSelect={pick}
+          />
+        )}
+        <FilterBar
+          filters={filters}
+          groups={groups}
+          onOpen={() => setSheetOpen(true)}
+          onRemove={toggle}
+        >
+          <button className="btn btn-secondary btn-sm" onClick={() => setRefresh((n) => n + 1)}>
+            ↻ Refresh
+          </button>
+        </FilterBar>
+      </div>
+
+      {sections.map((sec, i) => {
+        const d = byDay.get(sec.day);
+        const count = d
+          ? `${countLabel(d, filtered, "cycles")}${d.run_seconds ? ` · ${fmtRuntime(d.run_seconds)} running` : ""}`
+          : "";
+        return (
+          <section key={sec.day} className="log-day" aria-label={sec.day}>
+            <DayHeader
+              tz={tz}
+              day={sec.day}
+              today={today}
+              first={first}
+              count={count}
+              onStep={pick}
+            />
+            {/* Rendered live even under CI: the pinned demo day makes every
+                card deterministic, so the goldens exercise the real cards. */}
+            <div className="log-cycles">
+              {sec.rows.map((l) => (
+                <CycleCard key={l.id} log={l} />
+              ))}
+            </div>
+            <SectionTail
+              section={sec}
+              isLast={i === sections.length - 1}
+              first={first}
+              noun="cycles"
+              olderLabel={weekdayName(tz, addDays(sec.day, -1))}
+              onLoadMore={() => loadMore(sec)}
+              onContinue={() => continueTo(addDays(sec.day, -1))}
+            />
+          </section>
+        );
+      })}
+
+      {sheetOpen && (
+        <FilterSheet
+          title="Filter cycles"
+          groups={groups}
+          filters={filters}
+          onToggle={toggle}
+          onReset={() => setFilters({})}
+          onClose={() => setSheetOpen(false)}
+        />
+      )}
+    </div>
   );
 }
 
@@ -700,174 +1044,16 @@ function CycleExpanded({
   );
 }
 
-const PAGE_SIZE = 50;
-
-// Offset pagination can re-fetch rows that are already displayed once new rows
-// are inserted at the head (a new event/cycle, locally via WS or in the DB),
-// because the offset window slides. Merge by `id` so an overlapping page never
-// produces visible duplicates (or React duplicate-key warnings). (Issue #302)
-function mergeUniqueById<T extends { id?: string | number }>(
-  incoming: readonly T[],
-  existing: readonly T[],
-  where: "front" | "back"
-): T[] {
-  const seen = new Set(existing.map((x) => x.id).filter((id) => id != null));
-  const fresh = incoming.filter((x) => x.id == null || !seen.has(x.id));
-  return where === "front" ? [...fresh, ...existing] : [...existing, ...fresh];
-}
-
-function CycleHistory() {
-  const tz = useTimeZone();
-  const [logs, setLogs] = useState<CycleLog[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [hasMore, setHasMore] = useState(false);
-  const [offset, setOffset] = useState(0);
-
-  // Under CI the window is pinned to the seeded demo week (the Metrics-page
-  // pattern, Issue #442): the table then renders REAL rows — the seeded
-  // demo- cycles — in the goldens, while live engine cycles (dated "now")
-  // fall outside the window and cannot perturb a pixel.
-  const [preset, setPreset] = useState<TimePreset>(ciPinned("24h", "custom"));
-  const [customFrom, setCustomFrom] = useState(ciPinned("", CI_LOGS_RANGE.from));
-  const [customTo, setCustomTo] = useState(ciPinned("", CI_LOGS_RANGE.to));
-  const [committedFrom, setCommittedFrom] = useState(ciPinned("", CI_LOGS_RANGE.from));
-  const [committedTo, setCommittedTo] = useState(ciPinned("", CI_LOGS_RANGE.to));
-
-  const buildParams = (currentOffset: number) => {
-    const since =
-      preset !== "custom"
-        ? presetToSince(preset)
-        : committedFrom
-          ? tz.fromInput(committedFrom)?.iso
-          : undefined;
-    const until = preset === "custom" && committedTo ? tz.fromInput(committedTo)?.iso : undefined;
-    return { limit: PAGE_SIZE, offset: currentOffset, since, until };
-  };
-
-  const loadSeqRef = useRef(0);
-
-  const load = async (reset = false) => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    const nextOffset = reset ? 0 : offset;
-    const rows = await getLogs(buildParams(nextOffset));
-    // Ignore a response that a newer load (e.g. a rapid filter switch) has
-    // superseded, so a slow stale fetch can't overwrite fresher data. (Issue #302)
-    if (seq !== loadSeqRef.current) return;
-    if (reset) {
-      setLogs(rows);
-      setOffset(rows.length);
-    } else {
-      // Append older cycles at the bottom, dropping any the sliding offset
-      // window re-fetched (a new cycle started mid-browse).
-      setLogs((prev) => mergeUniqueById(rows, prev, "back"));
-      setOffset((prev) => prev + rows.length);
-    }
-    setHasMore(rows.length === PAGE_SIZE);
-    setLoading(false);
-  };
-
-  useEffect(() => {
-    load(true);
-    // `load` closes over offset/state setters; re-running only on filter
-    // changes is intentional — adding `load` would fire on every pagination.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset, committedFrom, committedTo]);
-
-  return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: ".5rem",
-          marginBottom: "1rem",
-          alignItems: "center",
-        }}
-      >
-        <TimeWindowControls
-          preset={preset}
-          customFrom={customFrom}
-          customTo={customTo}
-          onPreset={(p) => {
-            setPreset(p);
-          }}
-          onCustomFrom={setCustomFrom}
-          onCustomTo={setCustomTo}
-          onApply={() => {
-            setCommittedFrom(customFrom);
-            setCommittedTo(customTo);
-          }}
-        />
-        <button className="btn btn-secondary btn-sm" onClick={() => load(true)}>
-          ↻ Refresh
-        </button>
-      </div>
-
-      {loading && logs.length === 0 ? (
-        <div className="loading">
-          <div className="spinner" /> Loading logs…
-        </div>
-      ) : logs.length === 0 ? (
-        <div className="card">
-          <div className="empty-state">
-            <p>No cycle logs in this time window.</p>
-          </div>
-        </div>
-      ) : (
-        <div className="card">
-          <div className="table-wrap">
-            <table className="table-cards">
-              <thead>
-                <tr>
-                  <th>ID</th>
-                  <th>Thermostat</th>
-                  <th>Mode</th>
-                  <th>Outcome</th>
-                  <th>Started</th>
-                  <th>Ended</th>
-                  <th>Duration</th>
-                  <th>Rooms</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {/* Rendered live even under CI: the pinned demo-week window
-                    (see the state init above) makes every row deterministic,
-                    so the goldens exercise the real table rendering instead
-                    of a frozen placeholder. */}
-                {logs.map((l) => (
-                  <LogRow key={l.id} log={l} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {hasMore && (
-            <div style={{ padding: ".75rem 1rem", borderTop: "1px solid var(--gray-200)" }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => load(false)}
-                disabled={loading}
-              >
-                {loading ? "Loading…" : "Load more"}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
-// Live Feed tab
+// Events tab
 // ---------------------------------------------------------------------------
 
 const LEVEL_COLORS: Record<string, string> = {
-  info: "var(--blue)",
-  warning: "var(--orange)",
-  error: "var(--red)",
+  info: "var(--blue-text)",
+  warning: "var(--orange-text)",
+  error: "var(--red-text)",
 };
+const LEVEL_MARKS: Record<string, string> = { info: "●", warning: "▲", error: "■" };
 
 // Every category the backend emits (see `emit()` in routes.py and
 // `EventLogger.log` call sites), plus the "all" pass-through. Kept in
@@ -875,227 +1061,242 @@ const LEVEL_COLORS: Record<string, string> = {
 // with no chip here is one a user cannot isolate (Issue #580).
 const CATEGORIES = ["all", "system", "api", "auth", "engine", "presence", "ha", "dev", "reconcile"];
 const ALL_LEVELS = ["info", "warning", "error"];
+const LEVEL_OPTIONS = ALL_LEVELS.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
+const CATEGORY_OPTIONS = CATEGORIES.filter((c) => c !== "all").map((c) => ({ value: c, label: c }));
 
-function EventEntry({ entry }: { entry: EventLogEntry }) {
+/** What an event is about, for the right-hand column: a room, a thermostat or an entity. */
+function eventSource(entry: EventLogEntry): string {
+  const d = entry.details ?? {};
+  const pick = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : "");
+  return pick("room_name") || pick("thermostat") || pick("entity_id");
+}
+
+// Two rows are "the same thing again" when they differ only in which entity
+// or room they name — "Opened vent cover.a" ×5 at the start of every cycle,
+// or a reconcile pass re-closing five drifted vents. Folding them into one
+// row keeps the rare events visible in a day of thousands.
+const ENTITY = /\b[a-z_]+\.[a-z0-9_]+\b/g;
+const PARENS = /\([^)]*\)/g;
+const FOLD_WINDOW_MS = 5_000;
+const template = (e: EventLogEntry) =>
+  `${e.level}|${e.category}|${e.message.replace(ENTITY, "*").replace(PARENS, "()")}`;
+const instant = (e: EventLogEntry) => Date.parse(e.timestamp + "Z");
+
+/** Consecutive same-template rows within a few seconds of each other → one group. */
+function foldEvents(rows: EventLogEntry[]): EventLogEntry[][] {
+  const out: EventLogEntry[][] = [];
+  for (const row of rows) {
+    const last = out[out.length - 1];
+    if (
+      last &&
+      template(last[0]) === template(row) &&
+      Math.abs(instant(last[0]) - instant(row)) <= FOLD_WINDOW_MS
+    ) {
+      last.push(row);
+    } else {
+      out.push([row]);
+    }
+  }
+  return out;
+}
+
+function EventEntry({ entry, repeats }: { entry: EventLogEntry; repeats?: EventLogEntry[] }) {
   const [expanded, setExpanded] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const color = LEVEL_COLORS[entry.level] ?? "var(--gray-600)";
+  const source = eventSource(entry);
+  const more = repeats?.length ?? 0;
 
   return (
-    <div
-      className="event-entry"
-      onClick={() => entry.details && setExpanded((e) => !e)}
-      style={{ cursor: entry.details ? "pointer" : "default" }}
-    >
-      <span className="event-ts">
-        <Time value={entry.timestamp + "Z"} kind="time" />
-      </span>
-      <span className="event-level" style={{ color }}>
-        {entry.level.toUpperCase()}
-      </span>
-      <span className="event-category">[{entry.category}]</span>
-      <span className="event-msg">{entry.message}</span>
-      {entry.details && <span className="event-expand">{expanded ? "▲" : "▼"}</span>}
+    <div className={`event-entry level-${entry.level}`}>
+      <button
+        type="button"
+        className="event-main"
+        aria-expanded={entry.details ? expanded : undefined}
+        disabled={!entry.details}
+        onClick={() => setExpanded((e) => !e)}
+      >
+        <span className="event-ts">
+          <Time value={entry.timestamp + "Z"} kind="time" />
+        </span>
+        <span className="event-level" style={{ color }} aria-label={entry.level}>
+          {LEVEL_MARKS[entry.level] ?? "●"}
+        </span>
+        <span className="event-category">{entry.category}</span>
+        <span className="event-msg">{entry.message}</span>
+        {source && <span className="event-source">{source}</span>}
+      </button>
+      {more > 0 && (
+        <button type="button" className="event-repeats" onClick={() => setShowAll((s) => !s)}>
+          {showAll ? "Hide" : `+${more} more like this`}
+        </button>
+      )}
       {expanded && entry.details && (
         <pre className="event-details">{JSON.stringify(entry.details, null, 2)}</pre>
+      )}
+      {showAll && repeats && (
+        <div className="event-repeat-list">
+          {repeats.map((r) => (
+            <EventEntry key={r.id} entry={r} />
+          ))}
+        </div>
       )}
     </div>
   );
 }
 
-function LiveFeed() {
-  const tz = useTimeZone();
-  const [entries, setEntries] = useState<EventLogEntry[]>([]);
-  const [category, setCategory] = useState("all");
-  const [levels, setLevels] = useState<string[]>(ALL_LEVELS);
-  // Under CI the feed starts paused: the initial fetch (pinned to the seeded
-  // demo week below) is deterministic, but websocket pushes from the live
-  // engine would append mid-run and change the golden between the update and
-  // verify passes.
+/** Does a live event belong in the list under the current filters? */
+function matchesLive(
+  e: EventLogEntry,
+  f: { levels: string[]; categories: string[]; q: string; thermostats: string[]; rooms: string[] }
+): boolean {
+  if (f.levels.length && !f.levels.includes(e.level)) return false;
+  if (f.categories.length && !f.categories.includes(e.category)) return false;
+  if (f.q && !e.message.toLowerCase().includes(f.q.toLowerCase())) return false;
+  const d = e.details ?? {};
+  if (f.thermostats.length && !f.thermostats.includes(d.thermostat as string)) return false;
+  // A vent or sensor event names its entity, not its room; only the backend
+  // can map that, so with a room filter on a live row waits for a refresh.
+  if (f.rooms.length && !f.rooms.includes(d.room_id as string)) return false;
+  return true;
+}
+
+function EventsTab() {
+  const { tz, today, first, day, pick } = useDayRange();
+  const [filters, setFilters] = useState<PickedFilters>({});
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
+  const [fold, setFold] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [summary, setSummary] = useState<EventLogSummary | null>(null);
+  // Under CI the feed starts paused: the pinned demo day is deterministic, but
+  // websocket pushes from the live engine would add rows between the update
+  // and verify passes of the golden screenshots.
   const [paused, setPaused] = useState(ciPinned(false, true));
-  const [loading, setLoading] = useState(true);
-  const [hasMore, setHasMore] = useState(false);
-  const [offset, setOffset] = useState(0);
   const [showClearModal, setShowClearModal] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  // Pinned to the seeded demo week under CI — the Metrics-page pattern
-  // (Issue #442): the feed then renders the REAL seeded events in the
-  // goldens; live engine events (dated "now") fall outside the window.
-  const [preset, setPreset] = useState<TimePreset>(ciPinned("1h", "custom"));
-  const [customFrom, setCustomFrom] = useState(ciPinned("", CI_LOGS_RANGE.from));
-  const [customTo, setCustomTo] = useState(ciPinned("", CI_LOGS_RANGE.to));
-  const [committedFrom, setCommittedFrom] = useState(ciPinned("", CI_LOGS_RANGE.from));
-  const [committedTo, setCommittedTo] = useState(ciPinned("", CI_LOGS_RANGE.to));
+  // Search as you type, without a request per keystroke.
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
-  const feedRef = useRef<HTMLDivElement>(null);
-  const pausedRef = useRef(paused);
-  pausedRef.current = paused;
-
-  const buildParams = (currentOffset: number) => {
-    const since =
-      preset !== "custom"
-        ? presetToSince(preset)
-        : committedFrom
-          ? tz.fromInput(committedFrom)?.iso
-          : undefined;
-    const until = preset === "custom" && committedTo ? tz.fromInput(committedTo)?.iso : undefined;
-    return {
-      limit: PAGE_SIZE,
-      offset: currentOffset,
-      category: category !== "all" ? category : undefined,
-      since,
-      until,
-      levels: levels.length < ALL_LEVELS.length ? levels : undefined,
-    };
-  };
-
-  const loadSeqRef = useRef(0);
-
-  const load = async (reset = false) => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    const nextOffset = reset ? 0 : offset;
-    const rows = await getEventLogs(buildParams(nextOffset));
-    // Ignore a response that a newer load (rapid filter switch) superseded, so
-    // a slow stale fetch can't overwrite fresher data. (Issue #302)
-    if (seq !== loadSeqRef.current) return;
-    // API returns newest-first; reverse so feed shows oldest-at-top
-    const ordered = [...rows].reverse();
-    if (reset) {
-      setEntries(ordered);
-      setOffset(rows.length);
-    } else {
-      // Load more prepends older entries at the top, dropping any the sliding
-      // offset window re-fetched (new events arrived at the head meanwhile).
-      setEntries((prev) => mergeUniqueById(ordered, prev, "front"));
-      setOffset((prev) => prev + rows.length);
-    }
-    setHasMore(rows.length === PAGE_SIZE);
-    setLoading(false);
-  };
+  const apiFilters = useMemo(
+    () => ({
+      levels: pickedValues(filters, "level"),
+      categories: pickedValues(filters, "category"),
+      thermostats: pickedValues(filters, "thermostat"),
+      rooms: pickedValues(filters, "room"),
+      q,
+    }),
+    [filters, q]
+  );
+  const filterKey = JSON.stringify(apiFilters);
 
   useEffect(() => {
-    load(true);
-    // Re-running only on filter changes is intentional — see note above.
+    let cancelled = false;
+    getEventLogSummary({ start: first, end: today, day }, apiFilters)
+      .then((s) => !cancelled && setSummary(s))
+      .catch(() => !cancelled && setSummary(null));
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, levels, preset, committedFrom, committedTo]);
+  }, [day, filterKey, refresh, first, today]);
 
-  // WebSocket: append new events in real time (unless paused or filtered out)
+  const fetchPage = useCallback(
+    (d: string, offset: number) =>
+      getEventLogs({ limit: PAGE_SIZE, offset, ...zonedDayBounds(tz.zone, d), ...apiFilters }),
+    [tz.zone, apiFilters]
+  );
+  const { sections, loadMore, continueTo, prepend } = useDaySections<EventLogEntry>(
+    day,
+    `${filterKey}|${refresh}`,
+    fetchPage
+  );
+
+  // Live: a new event joins the top of today's list while today is shown.
+  const live = useRef({ paused, apiFilters, showingToday: false });
+  useEffect(() => {
+    live.current = { paused, apiFilters, showingToday: sections[0]?.day === tz.today() };
+  });
   useEffect(() => {
     const cleanup = connectWS((event) => {
-      if (event.type === "log_event" && !pausedRef.current) {
-        const entry = event.data as unknown as EventLogEntry;
-        const catOk = category === "all" || entry.category === category;
-        const lvlOk = levels.includes(entry.level);
-        if (catOk && lvlOk) {
-          // Skip if this id is already shown (a load races a WS push). (Issue #302)
-          setEntries((prev) =>
-            prev.some((e) => e.id === entry.id) ? prev : [...prev.slice(-499), entry]
-          );
-        }
-      }
+      const cur = live.current;
+      if (event.type !== "log_event" || cur.paused || !cur.showingToday) return;
+      const entry = event.data as unknown as EventLogEntry;
+      if (matchesLive(entry, cur.apiFilters)) prepend(tz.today(), entry);
     });
     return cleanup;
-  }, [category, levels]);
-
-  // Auto-scroll the feed container (not the page) when entries change
-  useEffect(() => {
-    if (!paused && feedRef.current) {
-      feedRef.current.scrollTop = feedRef.current.scrollHeight;
-    }
-  }, [entries, paused]);
-
-  const toggleLevel = (lv: string) =>
-    setLevels((prev) => (prev.includes(lv) ? prev.filter((l) => l !== lv) : [...prev, lv]));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleClear = async () => {
     setClearing(true);
     try {
       await clearEventLogs();
-      setEntries([]);
-      setOffset(0);
-      setHasMore(false);
+      setRefresh((n) => n + 1);
     } finally {
       setClearing(false);
       setShowClearModal(false);
     }
   };
 
-  if (loading && entries.length === 0) {
-    return (
-      <div className="loading">
-        <div className="spinner" /> Loading events…
-      </div>
-    );
-  }
+  const groups: FilterGroup[] = [
+    {
+      key: "level",
+      title: "Level",
+      options: mergeOptions(LEVEL_OPTIONS, summary?.facets.level, filters.level),
+    },
+    {
+      key: "category",
+      title: "Category",
+      options: mergeOptions(CATEGORY_OPTIONS, summary?.facets.category, filters.category),
+    },
+    {
+      key: "thermostat",
+      title: "Thermostat",
+      options: mergeOptions([], summary?.facets.thermostat, filters.thermostat),
+    },
+    { key: "room", title: "Room", options: mergeOptions([], summary?.facets.room, filters.room) },
+  ];
+  const filtered = pickedCount(filters) > 0 || q !== "";
+  const byDay = new Map((summary?.days ?? []).map((d) => [d.date, d]));
+  const strip: StripDay[] = (summary?.days ?? []).map((d) => ({
+    date: d.date,
+    total: d.total,
+    alert: d.warning + d.error,
+    all: d.all,
+  }));
+  const toggle = (key: string, p: Picked) => setFilters((f) => togglePicked(f, key, p));
 
   return (
     <div>
-      {/* Filter bar */}
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: ".5rem",
-          marginBottom: ".75rem",
-          alignItems: "center",
-        }}
-      >
-        <TimeWindowControls
-          preset={preset}
-          customFrom={customFrom}
-          customTo={customTo}
-          onPreset={(p) => {
-            setPreset(p);
-          }}
-          onCustomFrom={setCustomFrom}
-          onCustomTo={setCustomTo}
-          onApply={() => {
-            setCommittedFrom(customFrom);
-            setCommittedTo(customTo);
-          }}
-        />
-      </div>
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: ".5rem",
-          marginBottom: ".75rem",
-          alignItems: "center",
-        }}
-      >
-        {/* Category */}
-        <select
-          className="form-control form-control-sm"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
+      <div className="card log-controls">
+        {strip.length > 0 && (
+          <DayStrip
+            tz={tz}
+            days={strip}
+            selected={day}
+            today={today}
+            noun="events"
+            onSelect={pick}
+          />
+        )}
+        <FilterBar
+          search={search}
+          onSearch={setSearch}
+          filters={filters}
+          groups={groups}
+          onOpen={() => setSheetOpen(true)}
+          onRemove={toggle}
         >
-          {CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {c === "all" ? "All categories" : c}
-            </option>
-          ))}
-        </select>
-
-        {/* Level toggles */}
-        <span className="text-sm text-muted">Levels:</span>
-        {ALL_LEVELS.map((lv) => (
-          <button
-            key={lv}
-            className={`btn btn-sm ${levels.includes(lv) ? "btn-primary" : "btn-secondary"}`}
-            style={{ color: levels.includes(lv) ? undefined : "var(--gray-500)" }}
-            onClick={() => toggleLevel(lv)}
-          >
-            {lv}
-          </button>
-        ))}
-
-        <div style={{ marginLeft: "auto", display: "flex", gap: ".5rem", alignItems: "center" }}>
-          <span className="text-sm text-muted">{entries.length} events</span>
           <button
             className={`btn btn-sm ${paused ? "btn-primary" : "btn-secondary"}`}
             onClick={() => setPaused((p) => !p)}
+            title="New events join today's list as they happen"
           >
             {paused ? "▶ Resume" : "⏸ Pause"}
           </button>
@@ -1106,34 +1307,66 @@ function LiveFeed() {
           >
             Clear logs
           </button>
-        </div>
+        </FilterBar>
       </div>
 
-      {/* Load more (older entries) */}
-      {hasMore && (
-        <div style={{ marginBottom: ".5rem" }}>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={() => load(false)}
-            disabled={loading}
-          >
-            {loading ? "Loading…" : "Load older entries"}
-          </button>
-        </div>
+      {sections.map((sec, i) => {
+        const items = fold ? foldEvents(sec.rows) : sec.rows.map((r) => [r]);
+        let lastHour = "";
+        return (
+          <section key={sec.day} className="log-day" aria-label={sec.day}>
+            <DayHeader
+              tz={tz}
+              day={sec.day}
+              today={today}
+              first={first}
+              count={countLabel(byDay.get(sec.day), filtered, "events")}
+              onStep={pick}
+            />
+            {/* Rendered live even under CI: the pinned demo day plus the
+                paused-under-CI websocket make the list deterministic, so the
+                goldens exercise the real entry rendering. */}
+            <div className="card event-feed">
+              {items.map(([head, ...rest]) => {
+                const hour = tz.format(head.timestamp + "Z", "time", { hour: "numeric" });
+                const divider = hour !== lastHour;
+                lastHour = hour;
+                return (
+                  <div key={head.id}>
+                    {divider && <div className="event-hour">{hour}</div>}
+                    <EventEntry entry={head} repeats={rest.length ? rest : undefined} />
+                  </div>
+                );
+              })}
+              <SectionTail
+                section={sec}
+                isLast={i === sections.length - 1}
+                first={first}
+                noun="events"
+                olderLabel={weekdayName(tz, addDays(sec.day, -1))}
+                onLoadMore={() => loadMore(sec)}
+                onContinue={() => continueTo(addDays(sec.day, -1))}
+              />
+            </div>
+          </section>
+        );
+      })}
+
+      {sheetOpen && (
+        <FilterSheet
+          title="Filter events"
+          groups={groups}
+          filters={filters}
+          onToggle={toggle}
+          onReset={() => setFilters({})}
+          onClose={() => setSheetOpen(false)}
+        >
+          <label className="log-sheet-toggle">
+            <input type="checkbox" checked={fold} onChange={(e) => setFold(e.target.checked)} />{" "}
+            Fold repeated rows (e.g. five vents opened at once)
+          </label>
+        </FilterSheet>
       )}
-
-      {/* Rendered live even under CI: the pinned demo-week window plus the
-          paused-under-CI websocket (see the state init above) make the feed
-          deterministic, so the goldens exercise the real entry rendering. */}
-      <div className="card event-feed" ref={feedRef}>
-        {entries.length === 0 ? (
-          <div className="empty-state">
-            <p>No events in this time window.</p>
-          </div>
-        ) : (
-          entries.map((e, i) => <EventEntry key={e.id ?? i} entry={e} />)
-        )}
-      </div>
 
       {showClearModal && (
         <ConfirmDialog
@@ -1349,12 +1582,11 @@ function RetentionSettings() {
           disabled={saving}
         />
         <div className="form-hint">
-          How far back the <strong>Cycle History</strong> tab lists cycles. This is a display window
-          only — it deletes nothing itself. Cycles older than this stay in the database and stay
-          counted by every chart on the Metrics page, for as long as{" "}
-          <strong>metrics retention</strong> below keeps them. That setting is also a hard cap on
-          this one: if it is the smaller of the two, this list stops where it does, because the
-          older cycles really are gone.
+          How far back the <strong>Cycles</strong> tab lists cycles. This is a display window only —
+          it deletes nothing itself. Cycles older than this stay in the database and stay counted by
+          every chart on the Metrics page, for as long as <strong>metrics retention</strong> below
+          keeps them. That setting is also a hard cap on this one: if it is the smaller of the two,
+          this list stops where it does, because the older cycles really are gone.
         </div>
       </div>
 
@@ -1404,11 +1636,11 @@ function RetentionSettings() {
 }
 
 // ---------------------------------------------------------------------------
-// Logs page (tabbed)
+// Page
 // ---------------------------------------------------------------------------
 
 export default function Logs() {
-  const [tab, setTab] = useState<"feed" | "history" | "retention">("feed");
+  const [tab, setTab] = useState<"events" | "cycles" | "retention">("events");
 
   return (
     // data-testid is the visual suite's capture target (logs.spec.ts). The
@@ -1420,22 +1652,20 @@ export default function Logs() {
       <div className="page-header">
         <div>
           <div className="page-title">Logs</div>
-          <div className="page-subtitle">
-            Cycle history, live event feed, and retention settings
-          </div>
+          <div className="page-subtitle">One day at a time, in house time</div>
         </div>
         <div className="tab-bar">
           <button
-            className={`tab-btn ${tab === "feed" ? "active" : ""}`}
-            onClick={() => setTab("feed")}
+            className={`tab-btn ${tab === "events" ? "active" : ""}`}
+            onClick={() => setTab("events")}
           >
-            Live Feed
+            Events
           </button>
           <button
-            className={`tab-btn ${tab === "history" ? "active" : ""}`}
-            onClick={() => setTab("history")}
+            className={`tab-btn ${tab === "cycles" ? "active" : ""}`}
+            onClick={() => setTab("cycles")}
           >
-            Cycle History
+            Cycles
           </button>
           <button
             className={`tab-btn ${tab === "retention" ? "active" : ""}`}
@@ -1446,8 +1676,8 @@ export default function Logs() {
         </div>
       </div>
 
-      {tab === "feed" && <LiveFeed />}
-      {tab === "history" && <CycleHistory />}
+      {tab === "events" && <EventsTab />}
+      {tab === "cycles" && <CyclesTab />}
       {tab === "retention" && <RetentionSettings />}
     </div>
   );

@@ -54,13 +54,13 @@ Drilling into a single thermostat reveals time-series charts (heating hours per 
 ![Metrics per thermostat continued](screenshots/07_Metrics_per_thermostat_2.png)
 ![Metrics per thermostat continued](screenshots/08_Metrics_per_thermostat_3.png)
 
-The Live Feed streams every significant event in real time — vent opens/closes, cycle transitions, setpoint changes, presence detections — with filterable severity levels and expandable JSON detail.
+The Logs page reads one house-local day at a time: a 14-day strip to jump between days, a day header that stays pinned while you scroll, search, and filters by level, category, thermostat and room. The Events tab streams every significant event in real time — vent opens/closes, cycle transitions, setpoint changes, presence detections — with expandable JSON detail.
 
 ![Logs](screenshots/09_Logs.png)
 
-Cycle History shows each completed HVAC cycle with its full room breakdown, vent activity log, and setpoint history.
+The Cycles tab uses the same day view, with one card per HVAC cycle that expands to its full room breakdown, vent activity log, and setpoint history.
 
-![Cycle History](screenshots/10_Cycle_History.png)
+![Cycles](screenshots/10_Cycle_History.png)
 
 ## Documentation
 
@@ -340,11 +340,11 @@ It updates in real time via WebSocket.
 
 ## Logs
 
-The **Logs** page has two tabs:
+The **Logs** page shows one day at a time, in house time. A strip of the last 14 days jumps between them, the day's header stays pinned while you scroll, and a Filters sheet narrows the list with a count beside each choice.
 
-**Live Feed** — every significant event in real time: vent opens/closes, cycle starts/ends, setpoint changes, presence detections, API mutations, system enable/disable. Filter by category (engine, api, presence, ha, system). Click any entry to expand JSON details. Pause button stops auto-scroll.
+**Events** — every significant event: vent opens/closes, cycle starts/ends, setpoint changes, presence detections, API mutations, system enable/disable. Search the message text and filter by level, category, thermostat and room. Look-alike rows a few seconds apart fold together. Click any entry to expand JSON details. Today's view updates live; Pause stops it.
 
-**Cycle History** — a table of completed and active HVAC cycles with duration, mode, and per-room breakdown.
+**Cycles** — one card per completed or running HVAC cycle on that day, with duration, mode, outcome, and a per-room breakdown when expanded. Filter by mode, outcome, thermostat and room.
 
 ---
 

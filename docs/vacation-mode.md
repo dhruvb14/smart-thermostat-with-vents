@@ -42,7 +42,7 @@ The **Test auto mode** button next to the selector puts the thermostat into `hea
 
 ## What the hold writes to the log
 
-The hold re-evaluates every 60 seconds for as long as the trip lasts, so it logs **state changes, not ticks**. Each of these writes one line to the **Live Feed** on the Logs page, carrying the ambient reading and the bound that produced it:
+The hold re-evaluates every 60 seconds for as long as the trip lasts, so it logs **state changes, not ticks**. Each of these writes one line to the **Events** tab on the Logs page, carrying the ambient reading and the bound that produced it:
 
 | What happened | Level |
 |---|---|
@@ -67,7 +67,7 @@ The single-setpoint hold above watches the *thermostat's* ambient reading. That 
 
 With per-room safety cycles on, any room whose **own sensor** leaves the envelope starts a real cycle through the normal engine, exactly as the [#367 safety protection](./safety.md) does outside vacation:
 
-- it appears in **Cycle History** and the **event log**, with `source: safety`;
+- it appears on the **Cycles** and **Events** tabs of the Logs page, with `source: safety`;
 - the recovery target is one deadband inside the breached bound (`max_setpoint − deadband` when cooling, `min_setpoint + deadband` when heating), so the room returns with a hysteresis margin instead of hovering on the limit;
 - short-cycle protection, the cycle timeout, the airflow floor and drift correction all apply as usual.
 
@@ -124,7 +124,7 @@ The trip is stored as UTC instants, so neither a restart nor a daylight-saving c
 | Plenum was offline across… | Result |
 |---|---|
 | nothing relevant | The trip stays scheduled. |
-| the start time only | The trip starts on the first tick after Plenum is back, and the Live Feed notes that it started late. |
+| the start time only | The trip starts on the first tick after Plenum is back, and the Events tab notes that it started late. |
 | both the start and the return | The trip never starts. An orange **Scheduled vacation missed** notice shows the dates until you **Dismiss** it, and a warning is logged. |
 
 > **Downgrading removes scheduling.** An older Plenum version ignores a scheduled trip, so a trip scheduled before a downgrade silently never starts. Cancel any scheduled trip, or start it now, before installing an older version. An active trip is unaffected.
@@ -161,7 +161,7 @@ Vacation mode ends automatically at the return date, and normal scheduling resum
 
 ## What the trip writes to the log
 
-Besides the hold's own lines above, the trip itself logs each transition to the Live Feed (`system` category): *Vacation scheduled*, *Scheduled vacation edited*, *Scheduled vacation cancelled*, *Vacation mode enabled* (with *(scheduled start)* when it started by itself), *Vacation return moved to …*, *Welcome home started for …*, *Vacation mode disabled*, and warnings for a late start and a missed trip.
+Besides the hold's own lines above, the trip itself logs each transition to the Events tab (`system` category): *Vacation scheduled*, *Scheduled vacation edited*, *Scheduled vacation cancelled*, *Vacation mode enabled* (with *(scheduled start)* when it started by itself), *Vacation return moved to …*, *Welcome home started for …*, *Vacation mode disabled*, and warnings for a late start and a missed trip.
 
 ## Related
 

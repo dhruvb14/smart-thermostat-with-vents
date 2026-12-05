@@ -629,7 +629,7 @@ class TestVacationHoldAmbientRejectionReusesNoAmbientPosture:
             # Neither has anything new to say this episode, so NEITHER
             # announces again. Before the round-3 fix, every single one of
             # these ticks would have re-announced (the posture string flips
-            # each time), flooding the Live Feed — this loop is the direct
+            # each time), flooding the Events feed — this loop is the direct
             # regression test for that.
             for i in range(8):
                 engine._ambient_eval_at = None

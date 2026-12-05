@@ -67,7 +67,7 @@ class TestEventLoggerNoConn:
 class TestEventLoggerDbFailure:
     async def test_db_write_failure_is_swallowed_and_broadcast_still_runs(self, caplog):
         """A failing insert must be logged as a warning and must NOT stop the
-        WebSocket push — the Live Feed still shows the event (with id 0)."""
+        WebSocket push — the Events feed still shows the event (with id 0)."""
         failing_conn = AsyncMock()
         failing_conn.execute = AsyncMock(side_effect=RuntimeError("db error"))
         received: list[tuple[str, dict]] = []
@@ -123,7 +123,7 @@ class TestEventLoggerBroadcastCalled:
         assert payload["message"] == "room created"
         assert payload["details"] == {"room_id": "abc"}
         # The payload's id is the real rowid of the row just inserted, not a
-        # placeholder — the Live Feed keys off it.
+        # placeholder — the Events feed keys off it.
         rows = await _rows(conn)
         assert payload["id"] == rows[0]["id"]
         assert rows[0]["details"] == '{"room_id": "abc"}'

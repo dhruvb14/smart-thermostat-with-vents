@@ -2,7 +2,7 @@
 """Parity test: every event-log category the backend emits has a Logs-page filter.
 
 The backend tags each structured event with a free-text ``category`` (via
-``routes.emit`` or an ``EventLogger.log`` call). The Logs page's Live Feed
+``routes.emit`` or an ``EventLogger.log`` call). The Logs page's Events feed
 offers a dropdown to isolate one category at a time, driven by the
 ``CATEGORIES`` array in ``smart_vent/frontend/src/pages/Logs.tsx``.
 
@@ -143,7 +143,7 @@ class TestEventLogCategoryParity:
     def test_all_passthrough_is_first(self):
         frontend = _frontend_categories()
         assert frontend[0] == ALL, (
-            f"'{ALL}' must lead CATEGORIES — the Live Feed's default state is the "
+            f"'{ALL}' must lead CATEGORIES — the Events feed's default state is the "
             f"unfiltered view and the select renders in array order."
         )
 
