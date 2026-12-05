@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.43.0-beta.1 — building toward v0.43.0
+## 0.43.0-beta.2 — building toward v0.43.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -9,3 +9,4 @@
 **Landed on beta since v0.42.0:**
 
 - chore(deps): consolidate 6 Dependabot updates ([#756](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/756))
+- chore(deps): bump the npm_and_yarn group across 1 directory with 2 updates ([#757](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/757))
