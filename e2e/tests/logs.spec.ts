@@ -52,7 +52,13 @@ async function scrollToOldestDay(page: import("@playwright/test").Page) {
       { timeout: 20_000 },
     )
     .toBe(true);
+  // The oldest heading can appear while its rows are still loading; the
+  // spinner it shows is shorter than the loaded section, so the page grows
+  // after the last scroll. Wait for every section to settle, then land on the
+  // true bottom once more so both screenshot passes capture the same frame.
+  await expect(page.locator(".log-day .loading")).toHaveCount(0);
   await page.waitForLoadState("networkidle");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 }
 
 test("logs events infinite scroll into older days", async ({ page }) => {
