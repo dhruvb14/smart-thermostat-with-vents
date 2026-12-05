@@ -1723,14 +1723,12 @@ tr:hover td {
   overflow-x: auto;
   white-space: pre;
 }
-/* Phones: time / level / category / source on one line, the message under it. */
+/* Phones: time / level / source on one line, the message under it. The
+   category is hidden there; the filter sheet still offers it. */
 @media (max-width: 640px) {
   .event-main {
     grid-template-columns: auto auto 1fr;
     row-gap: 0.15rem;
-  }
-  .event-category {
-    grid-column: 3;
   }
   .event-msg {
     grid-column: 1 / -1;
