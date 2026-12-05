@@ -3697,8 +3697,11 @@ async def update_mcp_token_scope(conn: aiosqlite.Connection, token_id: str, scop
 # Event log
 # ---------------------------------------------------------------------------
 
-_EVENT_LOG_MAX = 5000
-_TRIM_EVERY = 100  # trim only every N inserts to avoid per-insert scans
+# There is no row cap on event_log: a busy house writes thousands of rows a
+# day, and the Logs page browses whole days, so a count cap (it was 5000
+# rows, #299) silently emptied the older days of the strip. The only bound is
+# the day-based retention purge (`event_log_retention_days`,
+# `purge_event_logs`), which the operator sets on the Logs page.
 
 
 async def insert_event_log(
@@ -3709,27 +3712,13 @@ async def insert_event_log(
     message: str,
     details: str | None,
 ) -> int:
-    """Insert an event log row and return its rowid. Trims to _EVENT_LOG_MAX periodically."""
+    """Insert an event log row and return its rowid."""
     async with conn.execute(
         "INSERT INTO event_log(timestamp,level,category,message,details) VALUES(?,?,?,?,?)",
         (timestamp, level, category, message, details),
     ) as cur:
         rowid = cur.lastrowid
     await conn.commit()
-    # Periodic trim — avoid subquery overhead on every insert. Demo rows
-    # (details JSON carries "demo": true — the Events feed counterpart of the
-    # demo- cycle-id prefix, Issue #442) are exempt: they are seeded once with
-    # the oldest ids/timestamps and would otherwise be the first rows trimmed.
-    if rowid and rowid % _TRIM_EVERY == 0:
-        await conn.execute(
-            """DELETE FROM event_log WHERE id < (
-                SELECT MIN(id) FROM (
-                    SELECT id FROM event_log ORDER BY id DESC LIMIT ?
-                )
-            ) AND COALESCE(json_extract(details, '$.demo'), 0) != 1""",
-            (_EVENT_LOG_MAX,),
-        )
-        await conn.commit()
     return rowid or 0
 
 

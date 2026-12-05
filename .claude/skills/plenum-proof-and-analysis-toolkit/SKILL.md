@@ -188,6 +188,10 @@ any `<` vs `<=` review comment; any "keeps N" claim.
 
 ### Worked example — #299 event_log trim
 
+(Historical: the row cap and this trim were later removed entirely — the Logs
+page browses whole days, and a count cap emptied the older ones. The
+algebra below is still the model answer for any keep-the-newest-N delete.)
+
 The (fixed) SQL in `smart_vent/backend/db.py` (`insert_event_log`, ~line 2300,
 `_EVENT_LOG_MAX = 5000`, runs every 100th insert):
 
@@ -555,7 +559,7 @@ Volatile facts — re-verify before trusting:
 | Converters live in `backend/units.py` (pre-2026-07-05 CLAUDE.md copies said routes.py; corrected in PR #388 — if docs and repo disagree again, the repo wins) | `grep -n "def to_f" smart_vent/backend/units.py` |
 | `CycleState` = IDLE/RUNNING/TERMINATING only | `grep -n -A4 "class CycleState" smart_vent/backend/engine/cycle_engine.py` |
 | Unavailability abort default 5 min, field `unavailable_abort_after_min` | `grep -n unavailable_abort_after_min smart_vent/backend/db.py` |
-| Trim uses `id <`, `_EVENT_LOG_MAX=5000`, every 100th insert | `grep -n -B2 -A8 "_EVENT_LOG_MAX" smart_vent/backend/db.py` |
+| Trim removed (no event_log row cap) | `grep -c _EVENT_LOG_MAX smart_vent/backend/db.py` → 0 |
 | Demand/completion thresholds (band-edge start, exact-target stop) | `grep -n -A8 "def _is_at_target\|if effective > target" smart_vent/backend/engine/cycle_engine.py` |
 | tz greps allowlist (tz.py:38, db.py:276 only) | rerun the Recipe 5 grep block |
 | Backoff constants 1/60/30/10/30 in ha_client.py | `grep -n "_S = " smart_vent/backend/ha_client.py` |

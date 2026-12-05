@@ -71,7 +71,7 @@ Jargon used below (one-line definitions; theory in `hvac-zoning-reference`):
 | `cycle_temp_samples` | one temp reading per engine tick (60 s) per active room | `cycle_id`, `room_id`, `timestamp`, `room_temp`, `thermostat_temp`, `setpoint` |
 | `cycle_setpoint_history` | one setpoint command | `cycle_id`, `timestamp`, `setpoint`, `reason` |
 | `cycle_vent_events` | one cycle-boundary vent action | `cycle_id`, `timestamp`, `entity_id`, `room_id`, `action`, `reason` |
-| `event_log` | one Live-Feed row (ring buffer, max 5000 rows, trimmed every 100 inserts) | `id`, `timestamp`, `level`, `category`, `message`, `details` (JSON) |
+| `event_log` | one Events-tab row (no row cap; bounded only by the day-based retention purge) | `id`, `timestamp`, `level`, `category`, `message`, `details` (JSON) |
 | `room_overrides` | one active manual override per room | PK `room_id`, `target_temp`, `expires_at` |
 | `presence_holdover_state` | one active holdover per room | PK `room_id`, `last_detected_at`, `expires_at` |
 | `presence_suppression` | one active "clear presence" suppression per room (#439) — while a row exists, presence demand is ignored until every presence sensor for the room reads off | PK `room_id`, `cleared_at` |
@@ -196,8 +196,11 @@ the engine as of v0.35.0** — don't expect those rows in fresh data.
 
 The **Logs** page (`frontend/src/pages/Logs.tsx`) has three tabs: **Events**,
 **Cycles**, **Retention**. Both log tabs show ONE house-local day at a time
-(14-day strip, pinned day header, Filters sheet with per-day counts, 200 rows
-per page, "Continue to …" appends the day before). The shared pieces live in
+(14-day strip, pinned day header, Filters sheet with per-day counts). The
+list scrolls infinitely: 200 rows per page, and when the list's end comes
+within 800px of the viewport an IntersectionObserver loads the next page, then
+the day before under its own header (the "Load more" / "Continue to …" buttons
+stay as the keyboard fallback). The shared pieces live in
 `frontend/src/components/LogDayBrowser.tsx` and `frontend/src/logDays.ts`.
 
 ### Events tab = `event_log` + `/ws`
@@ -238,8 +241,9 @@ room. The summary takes house-local `start`/`end`/`day` (YYYY-MM-DD, default
 the last 14 days, max 92) and returns per-day counts (filtered `total` plus
 unfiltered `all`, split by level) and the selected day's facet counts.
 
-Retention: `event_log` is trimmed to **5000 rows** (`db.py:_EVENT_LOG_MAX`)
-every 100th insert, plus a purge job driven by `event_log_retention_days`
+Retention: `event_log` has **no row cap** (the old 5000-row trim, #299, was
+removed because it emptied older days of the Logs strip on a busy house); the
+only bound is the purge job driven by `event_log_retention_days`
 (default 7; Retention tab / `GET,POST /api/settings/log-retention`). Cycle
 logs purge via **`metrics_retention_days`** (default 365, `0` = keep forever),
 NOT `cycle_log_retention_days` — since #617 that one is only the Cycles-tab
@@ -423,7 +427,7 @@ inventory and behavior unchanged). Re-verification commands (repo root):
 - WS event types: `grep -rn "_broadcast(\"" smart_vent/backend/scheduler.py smart_vent/backend/engine/cycle_engine.py` — `mqtt_enabled_changed` (#519) and `theme_changed` (#458) were added since the 2026-07-04 pass.
 - Eco Mode impact chart: `grep -n "^async def compute_eco_impact" smart_vent/backend/db.py` (#442) — added since the 2026-07-04 pass, was missing from the Metrics chart table.
 - Metrics endpoints & chart list: `grep -n '@routes.get("/api/metrics' smart_vent/backend/api/routes.py`; `docs/metrics.md`.
-- Constants: event-log cap `grep -n _EVENT_LOG_MAX smart_vent/backend/db.py` (5000); staleness default `grep -n "SENSOR_STALE_AFTER_MIN" smart_vent/backend/engine/cycle_engine.py` (30.0, now at line 56); ports `grep -n 8099 smart_vent/config.yaml`.
+- Constants: staleness default `grep -n "SENSOR_STALE_AFTER_MIN" smart_vent/backend/engine/cycle_engine.py` (30.0, now at line 56); ports `grep -n 8099 smart_vent/config.yaml`.
 - Scripts smoke test: build a throwaway DB by extracting `SCHEMA`/`MIGRATIONS` from `db.py` via `ast.literal_eval`, seed a few cycles, and run each script against it (this is how they were validated; they were **not** run against a production DB).
 
 Known limits (as of 2026-07, re-checked 2026-09 — still true): scripts' `--days` filters compare against UTC

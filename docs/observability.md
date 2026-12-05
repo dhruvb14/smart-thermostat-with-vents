@@ -19,7 +19,7 @@ The **Logs** page shows one house-local day at a time, newest first, so every ro
 - A **day strip** at the top shows the last 14 days with a bar for each day's count (events turn the bar's top red when that day had warnings or errors). Tap a day to jump to it.
 - The selected day's **header stays pinned** under the navigation bar while you scroll, so on a day with thousands of rows you always know which day you are reading. Its ‹ and › buttons step to the previous or next day, and the header shows the day's count ("1,383 events", or "99 shown of 1,383" when a filter is on).
 - A **Filters** button opens a sheet (a bottom sheet on a phone) with chips for each filter value and how many rows that value has on the selected day. Active filters show as removable chips under the search box, and **Reset** clears them.
-- A day loads 200 rows at a time (**Load more**), and at the end of a day **Continue to …** appends the day before under its own pinned header.
+- The list scrolls infinitely: as you near the bottom it loads the next 200 rows of the day, and at the end of a day it carries on into the day before under its own pinned header, back to the oldest day in the strip. (**Load more** and **Continue to …** buttons do the same from the keyboard.)
 
 ### Events
 
@@ -67,7 +67,7 @@ The **Logs** page has a third tab, **Retention**, with three independent setting
 
 | Setting | Default | What it governs |
 |---|---|---|
-| **Event log retention (days)** | 7 | Deletes `event_log` rows past that age. No metric reads `event_log`, so this purge costs the Metrics page nothing. |
+| **Event log retention (days)** | 7 | Deletes `event_log` rows past that age. This is the only bound on the event log: there is no row-count cap, so a busy day is kept in full. Each day of a busy house can add thousands of rows, so very long retention grows the database accordingly. No metric reads `event_log`, so this purge costs the Metrics page nothing. |
 | **Cycle history retention (days)** | 30 | A **display window** for the Cycles tab: the day strip never reaches further back than this. Deletes nothing — older cycles stay in the database and stay counted by every chart. |
 | **Metrics retention (days)** | 365 | Deletes `cycle_logs` past that age, and with them (via `ON DELETE CASCADE`) all four child tables: `room_cycle_states`, `cycle_temp_samples`, `cycle_setpoint_history` and `cycle_vent_events`. Every chart on the Metrics page is computed live from those rows, so this is the only setting that can shorten your charts. It is also a hard cap on the cycle-history window above. `0` keeps everything forever. |
 

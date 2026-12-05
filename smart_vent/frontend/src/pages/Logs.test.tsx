@@ -452,6 +452,63 @@ describe("Logs page (one day at a time)", () => {
     );
   }, 30_000);
 
+  it("loads the next page, then the day before, as the list's end scrolls into view", async () => {
+    // jsdom has no IntersectionObserver; stand one in that we can fire by hand.
+    const observers: { el: Element; cb: IntersectionObserverCallback; off: boolean }[] = [];
+    class FakeObserver {
+      cb: IntersectionObserverCallback;
+      entry?: { el: Element; cb: IntersectionObserverCallback; off: boolean };
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+      }
+      observe(el: Element) {
+        this.entry = { el, cb: this.cb, off: false };
+        observers.push(this.entry);
+      }
+      disconnect() {
+        if (this.entry) this.entry.off = true;
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+    const scrollTo = (name: string, isIntersecting = true) => {
+      const o = observers.find((x) => !x.off && x.el.textContent === name)!;
+      act(() =>
+        o.cb(
+          [{ isIntersecting } as IntersectionObserverEntry],
+          o as unknown as IntersectionObserver
+        )
+      );
+    };
+    try {
+      const page = (start: number, n: number) =>
+        Array.from({ length: n }, (_, i) =>
+          evt({ id: start - i, message: `Row ${start - i}`, timestamp: "2026-12-05T15:00:00" })
+        );
+      vi.mocked(api.getEventLogs)
+        .mockResolvedValueOnce(page(1000, 200))
+        .mockResolvedValueOnce(page(800, 3))
+        .mockResolvedValueOnce([
+          evt({ id: 5, message: "Friday row", timestamp: "2026-12-04T15:00:00" }),
+        ]);
+      renderLogs();
+      await screen.findByText("Row 1000");
+
+      // Approaching, but not yet within the margin: nothing loads.
+      scrollTo("Load more", false);
+      expect(api.getEventLogs).toHaveBeenCalledTimes(1);
+
+      scrollTo("Load more");
+      expect(await screen.findByText("Row 798")).toBeInTheDocument();
+      expect(lastEventCall().offset).toBe(200);
+
+      scrollTo("Continue to Friday ›");
+      expect(await screen.findByText("Friday row")).toBeInTheDocument();
+      expect(lastEventCall()).toEqual(expect.objectContaining(zonedDayBounds(NY, "2026-12-04")));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows an empty day, and a failed page as an empty day", async () => {
     vi.mocked(api.getEventLogs).mockResolvedValueOnce([]);
     renderLogs();

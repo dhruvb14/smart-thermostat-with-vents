@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """
-Tests for the event_log periodic trim in backend/db.insert_event_log (Issue #299).
+event_log has no row cap (Logs page day browsing).
 
-The trim must:
-  * never delete rows while the table is below _EVENT_LOG_MAX, and
-  * settle at exactly _EVENT_LOG_MAX rows in steady state (not _EVENT_LOG_MAX - 1).
+It used to be trimmed to the newest 5000 rows every 100th insert (#299 fixed
+an off-by-one in that trim). A busy house writes thousands of rows a day, so
+the cap emptied the older days of the Logs page's 14-day strip. The day-based
+retention purge (`purge_event_logs`) is now the only bound; this pins that
+inserting past the old cap and past the old trim interval deletes nothing.
 """
 
 from __future__ import annotations
@@ -28,33 +30,38 @@ async def _count(conn: aiosqlite.Connection) -> int:
     return int(row["c"])
 
 
-class TestEventLogTrim:
-    async def test_below_cap_does_not_drop_rows(self, monkeypatch) -> None:
-        # Trim fires on every insert; cap far above the number we insert, so the
-        # table is always under the cap and nothing should ever be deleted.
-        monkeypatch.setattr(db, "_TRIM_EVERY", 1)
-        monkeypatch.setattr(db, "_EVENT_LOG_MAX", 1000)
+class TestEventLogHasNoRowCap:
+    async def test_inserts_past_the_old_cap_keep_every_row(self) -> None:
         conn = await _fresh_db()
         try:
-            for i in range(10):
-                await db.insert_event_log(
-                    conn, f"2026-01-01T00:00:{i:02d}", "info", "system", f"m{i}", None
+            rows = [
+                (f"2026-01-01T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}", f"m{i}")
+                for i in range(5250)
+            ]
+            await conn.executemany(
+                "INSERT INTO event_log(timestamp,level,category,message,details)"
+                " VALUES(?, 'info', 'system', ?, NULL)",
+                rows,
+            )
+            await conn.commit()
+            # 100 more inserts cross rowid 5300, where the old trim would have
+            # fired (every 100th insert) and cut the table back to 5000.
+            for i in range(100):
+                rowid = await db.insert_event_log(
+                    conn, "2026-01-02T00:00:00", "info", "system", f"n{i}", None
                 )
-            assert await _count(conn) == 10
+                assert rowid == 5251 + i
+            assert await _count(conn) == 5350
+            assert not hasattr(db, "_EVENT_LOG_MAX")
         finally:
             await conn.close()
 
-    async def test_steady_state_keeps_exactly_cap_rows(self, monkeypatch) -> None:
-        # With the cap reached, the table should settle at exactly the cap,
-        # not cap - 1 (the off-by-one from `id <=`).
-        monkeypatch.setattr(db, "_TRIM_EVERY", 1)
-        monkeypatch.setattr(db, "_EVENT_LOG_MAX", 5)
+    async def test_retention_purge_is_the_only_bound(self) -> None:
         conn = await _fresh_db()
         try:
-            for i in range(20):
-                await db.insert_event_log(
-                    conn, "2026-01-01T00:00:00", "info", "system", f"m{i}", None
-                )
-            assert await _count(conn) == 5
+            await db.insert_event_log(conn, "2000-01-01T00:00:00", "info", "system", "old", None)
+            await db.insert_event_log(conn, "2999-01-01T00:00:00", "info", "system", "new", None)
+            assert await db.purge_event_logs(conn, 7) == 1
+            assert await _count(conn) == 1
         finally:
             await conn.close()

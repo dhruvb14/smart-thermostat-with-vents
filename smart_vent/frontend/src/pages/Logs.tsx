@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTimeZone, useUnit } from "../contexts";
 import { addDays, zonedDayBounds } from "../time";
@@ -60,6 +60,8 @@ import {
 const PAGE_SIZE = 200;
 /** How many days the strip shows, today included. */
 const STRIP_DAYS = 14;
+// Start the next page this far before the bottom of the list scrolls into view.
+const AUTO_LOAD_MARGIN = "0px 0px 800px 0px";
 
 // Offset pagination can re-fetch rows that are already displayed once new rows
 // are inserted at the head (a new event/cycle, locally via WS or in the DB),
@@ -166,7 +168,50 @@ function useDayRange() {
   return { tz, today, first, day, pick: setDay };
 }
 
-/** A section's tail: load the rest of the day, then offer the day before. */
+/**
+ * Call `onVisible` once when the returned ref's element scrolls within
+ * `AUTO_LOAD_MARGIN` of the viewport — the infinite scroll behind a
+ * section's "Load more" / "Continue to …" button. The button stays as the
+ * keyboard and no-IntersectionObserver path; it unmounts while its fetch
+ * runs and a fresh one (with a fresh observer) mounts when the next page is
+ * in, so each page triggers at most one load.
+ */
+function useWhenVisible<E extends Element>(onVisible: () => void) {
+  const ref = useRef<E>(null);
+  const callback = useRef(onVisible);
+  useEffect(() => {
+    callback.current = onVisible;
+  });
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          io.disconnect();
+          callback.current();
+        }
+      },
+      { rootMargin: AUTO_LOAD_MARGIN }
+    );
+    io.observe(ref.current!);
+    return () => io.disconnect();
+  }, []);
+  return ref;
+}
+
+/** A tail button that also fires on its own when it scrolls into view. */
+function AutoButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  const ref = useWhenVisible<HTMLButtonElement>(onClick);
+  return (
+    <div className="log-tail">
+      <button ref={ref} className="btn btn-secondary btn-sm" onClick={onClick}>
+        {children}
+      </button>
+    </div>
+  );
+}
+
+/** A section's tail: load the rest of the day, then continue into the day before. */
 function SectionTail<T>({
   section,
   isLast,
@@ -198,19 +243,9 @@ function SectionTail<T>({
           <p>No {noun} on this day.</p>
         </div>
       )}
-      {section.hasMore && (
-        <div className="log-tail">
-          <button className="btn btn-secondary btn-sm" onClick={onLoadMore}>
-            Load more
-          </button>
-        </div>
-      )}
+      {section.hasMore && <AutoButton onClick={onLoadMore}>Load more</AutoButton>}
       {!section.hasMore && isLast && section.day > first && (
-        <div className="log-tail">
-          <button className="btn btn-secondary btn-sm" onClick={onContinue}>
-            Continue to {olderLabel} ›
-          </button>
-        </div>
+        <AutoButton onClick={onContinue}>Continue to {olderLabel} ›</AutoButton>
       )}
     </>
   );

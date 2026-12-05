@@ -35,6 +35,114 @@ test("logs events day view", async ({ page }) => {
   await expect(page).toHaveScreenshot("logs.png", { maxDiffPixels: 800 });
 });
 
+// Scrolling to the end of a day loads the next page, then the day before, with
+// no click (an IntersectionObserver on the list's tail button). The seeded
+// demo week is short, so the whole pinned strip (2025-06-01 → 06-07) loads by
+// scrolling alone; each day gets its own header.
+async function scrollToOldestDay(page: import("@playwright/test").Page) {
+  const oldest = page.getByRole("heading", { name: "Sunday, Jun 1" });
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate(() =>
+          window.scrollTo(0, document.body.scrollHeight),
+        );
+        return oldest.isVisible();
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+  await page.waitForLoadState("networkidle");
+}
+
+test("logs events infinite scroll into older days", async ({ page }) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await scrollToOldestDay(page);
+
+  // Every pinned day loaded, newest first, and nothing needed a click.
+  await expect(
+    page.getByRole("heading", { name: "Yesterday · Friday, Jun 6" }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByRole("heading", { name: "Wednesday, Jun 4" }),
+  ).toHaveCount(1);
+  await expect(page.locator(".log-day-header h2")).toHaveCount(7);
+  // The oldest day offers nothing further back.
+  await expect(page.getByRole("button", { name: /^Continue to/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByText("Retention purge completed").first(),
+  ).toBeVisible();
+
+  await expect(page).toHaveScreenshot("logs-events-oldest-day.png", {
+    maxDiffPixels: 800,
+  });
+});
+
+test("logs events day header stays pinned while scrolling", async ({
+  page,
+}) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await scrollToOldestDay(page);
+
+  // Back to the top, then down into the middle of the Jun 7 rows: the day
+  // header sits under the nav instead of scrolling away with the list.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const header = page.locator(".log-day-header").first();
+  const top = await header.evaluate(
+    (el) => el.getBoundingClientRect().top + window.scrollY,
+  );
+  await page.evaluate((y) => window.scrollTo(0, y + 240), top);
+  // Pinned at the CSS offset (top: 56px), and not hidden under the nav.
+  await expect
+    .poll(() =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().top)),
+    )
+    .toBe(56);
+  const navBottom = await page
+    .locator(".nav")
+    .evaluate((el) => el.getBoundingClientRect().bottom);
+  expect(navBottom).toBeLessThanOrEqual(56.5);
+
+  await expect(page).toHaveScreenshot("logs-events-pinned-header.png", {
+    maxDiffPixels: 800,
+  });
+});
+
+test("logs events filter sheet", async ({ page }) => {
+  await page.goto("/logs");
+  await page
+    .getByRole("heading", { name: "Today · Saturday, Jun 7" })
+    .waitFor();
+  await page.waitForLoadState("networkidle");
+
+  // The sheet lists every filter value with its count on the selected day
+  // (a bottom sheet on the mobile project).
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Filter events" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("button", { name: /^Info \d/ })).toBeVisible();
+
+  await expect(page).toHaveScreenshot("logs-events-filter-sheet.png", {
+    maxDiffPixels: 800,
+  });
+
+  // Picking a level narrows the day and shows a removable chip.
+  await sheet.getByRole("button", { name: /^Warning \d/ }).click();
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await expect(
+    page.getByRole("button", { name: "Remove filter Level: Warning" }),
+  ).toBeVisible();
+  await expect(page.locator(".event-entry.level-info")).toHaveCount(0);
+});
+
 test("logs cycles tab with expanded cycle", async ({ page }) => {
   await page.goto("/logs");
   await page.waitForSelector(".loading", {
