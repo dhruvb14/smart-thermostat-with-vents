@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor, act, within } from "@testing-librar
 import Logs from "./Logs";
 import * as api from "../api";
 import { TimeZoneContext, buildTimeZoneContext } from "../contexts";
-import { zonedDayBounds } from "../time";
+import { addDays, zonedDayBounds } from "../time";
 
 vi.mock("../api");
 
@@ -105,6 +105,19 @@ function cycleSummary(): api.CycleLogSummary {
   };
 }
 
+/** Answer every event summary with 10 events a day across the range asked for. */
+function echoEventSummary() {
+  vi.mocked(api.getEventLogSummary).mockImplementation(async (r) => {
+    const days: string[] = [];
+    for (let d = r.start!; d <= r.end!; d = addDays(d, 1)) days.push(d);
+    return eventSummary({
+      start: r.start!,
+      end: r.end!,
+      days: days.map((date) => ({ date, total: 10, info: 10, warning: 0, error: 0, all: 10 })),
+    });
+  });
+}
+
 function renderLogs() {
   return render(
     <TimeZoneContext.Provider value={buildTimeZoneContext(NY)}>
@@ -192,7 +205,7 @@ describe("Logs page (one day at a time)", () => {
     );
   });
 
-  it("steps days from the header, never past today or the strip's first day", async () => {
+  it("steps days from the header, never past today or the oldest retained day", async () => {
     renderLogs();
     await screen.findByText("System started");
     expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled();
@@ -206,9 +219,136 @@ describe("Logs page (one day at a time)", () => {
       await screen.findByRole("heading", { name: "Today · Saturday, Dec 5" })
     ).toBeInTheDocument();
 
+    // 7-day event retention: the strip offers Nov 29 → Dec 5 and no older page.
+    expect(
+      await screen.findByRole("button", { name: "Sun Nov 29: 10 events" })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sat Nov 28: 10 events" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Older days" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sun Nov 29: 10 events" }));
+    await screen.findByRole("heading", { name: "Sunday, Nov 29" });
+    expect(screen.getByRole("button", { name: "Previous day" })).toBeDisabled();
+  });
+
+  it("browses back through the whole retention window, not just the strip's 14 days", async () => {
+    // Prod regression: with 365-day retention the page still stopped at the
+    // strip's first day (two weeks back), so nothing older could be opened.
+    vi.mocked(api.getLogRetention).mockResolvedValue({
+      ...retention,
+      event_log_retention_days: 365,
+    });
+    echoEventSummary();
+    renderLogs();
+    await screen.findByText("System started");
+
+    // Page the strip two weeks back; the picked day stays put meanwhile.
+    fireEvent.click(await screen.findByRole("button", { name: "Older days" }));
+    const nov8 = await screen.findByRole("button", { name: "Sun Nov 8: 10 events" });
+    expect(screen.queryByRole("button", { name: "Sat Dec 5: 10 events" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Today · Saturday, Dec 5" })).toBeInTheDocument();
+    expect(vi.mocked(api.getEventLogSummary).mock.lastCall![0]).toEqual({
+      start: "2026-11-08",
+      end: TODAY,
+      day: TODAY,
+    });
+
+    fireEvent.click(nov8);
+    expect(await screen.findByRole("heading", { name: "Sunday, Nov 8" })).toBeInTheDocument();
+    expect(lastEventCall()).toEqual(expect.objectContaining(zonedDayBounds(NY, "2026-11-08")));
+    // Not the floor any more: the header and the list keep going back.
+    expect(screen.getByRole("button", { name: "Previous day" })).toBeEnabled();
+    expect(
+      await screen.findByRole("button", { name: "Continue to Saturday ›" })
+    ).toBeInTheDocument();
+
+    // Page further back, then step forward from the header: the strip
+    // follows the picked day past its right edge too.
+    fireEvent.click(screen.getByRole("button", { name: "Older days" }));
+    await screen.findByRole("button", { name: "Sun Oct 25: 10 events" });
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(await screen.findByRole("heading", { name: "Monday, Nov 9" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Mon Nov 9: 10 events" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    await screen.findByRole("heading", { name: "Sunday, Nov 8" });
+
+    // Stepping past the strip's left edge drags the strip along with it.
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(await screen.findByRole("heading", { name: "Saturday, Nov 7" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Sat Nov 7: 10 events" })).toBeInTheDocument();
+
+    // And the strip pages forward again, back to today.
+    fireEvent.click(screen.getByRole("button", { name: "Newer days" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Newer days" }));
+    expect(
+      await screen.findByRole("button", { name: "Today Dec 5: 10 events" })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Newer days" })).not.toBeInTheDocument();
+  });
+
+  it("asks for the strip alone once the strip is over 92 days from the picked day", async () => {
+    vi.mocked(api.getLogRetention).mockResolvedValue({
+      ...retention,
+      event_log_retention_days: 365,
+    });
+    echoEventSummary();
+    renderLogs();
+    await screen.findByText("System started");
+    // Seven pages back: Aug 16 → Aug 29, while today stays picked.
+    for (let i = 0; i < 7; i++) {
+      fireEvent.click(await screen.findByRole("button", { name: "Older days" }));
+    }
+    await waitFor(() =>
+      expect(vi.mocked(api.getEventLogSummary).mock.lastCall![0]).toEqual({
+        start: "2026-08-16",
+        end: "2026-08-29",
+        day: TODAY,
+      })
+    );
+  });
+
+  it("falls back to the strip's own 14 days when retention cannot be read", async () => {
+    vi.mocked(api.getLogRetention).mockRejectedValue(new Error("boom"));
+    renderLogs();
+    await screen.findByText("System started");
+    await waitFor(() => expect(api.getLogRetention).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "Sun Nov 22: 10 events" }));
     await screen.findByRole("heading", { name: "Sunday, Nov 22" });
     expect(screen.getByRole("button", { name: "Previous day" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Older days" })).not.toBeInTheDocument();
+  });
+
+  it("lets the Cycles tab use its whole display window when metrics are kept forever", async () => {
+    vi.mocked(api.getLogRetention).mockResolvedValue({
+      event_log_retention_days: 7,
+      cycle_log_retention_days: 20,
+      metrics_retention_days: 0,
+    });
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
+    await screen.findByText("climate.test");
+    fireEvent.click(await screen.findByRole("button", { name: "Older days" }));
+    await waitFor(() =>
+      expect(vi.mocked(api.getCycleLogSummary).mock.lastCall![0].start).toBe("2026-11-16")
+    );
+  });
+
+  it("stops the Cycles tab at its display window, capped by metrics retention", async () => {
+    vi.mocked(api.getLogRetention).mockResolvedValue({
+      event_log_retention_days: 7,
+      cycle_log_retention_days: 365,
+      metrics_retention_days: 20,
+    });
+    renderLogs();
+    await screen.findByText("System started");
+    fireEvent.click(screen.getByRole("button", { name: "Cycles" }));
+    await screen.findByText("climate.test");
+    // 20 days of metrics: Nov 16 is the oldest day, one page back.
+    fireEvent.click(await screen.findByRole("button", { name: "Older days" }));
+    await waitFor(() =>
+      expect(vi.mocked(api.getCycleLogSummary).mock.lastCall![0].start).toBe("2026-11-16")
+    );
+    expect(screen.queryByRole("button", { name: "Older days" })).not.toBeInTheDocument();
   });
 
   it("still lists the day when the summary cannot be loaded", async () => {

@@ -40,6 +40,8 @@ export function DayStrip({
   today,
   noun,
   onSelect,
+  onOlder,
+  onNewer,
 }: {
   tz: TimeZoneContextValue;
   days: StripDay[];
@@ -47,6 +49,10 @@ export function DayStrip({
   today: string;
   noun: string;
   onSelect: (day: string) => void;
+  /** Show the 14 days before the strip; omitted at the oldest retained day. */
+  onOlder?: () => void;
+  /** Show the 14 days after the strip; omitted once the strip reaches today. */
+  onNewer?: () => void;
 }) {
   const max = Math.max(1, ...days.map((d) => d.all));
   const selectedRef = useRef<HTMLButtonElement>(null);
@@ -57,6 +63,17 @@ export function DayStrip({
 
   return (
     <div className="log-strip" role="group" aria-label={`${noun} per day`}>
+      {onOlder && (
+        <button
+          type="button"
+          className="log-strip-page"
+          aria-label="Older days"
+          title="Older days"
+          onClick={onOlder}
+        >
+          ‹
+        </button>
+      )}
       {days.map((d) => {
         const isSel = d.date === selected;
         const noon = noonOf(tz, d.date);
@@ -85,6 +102,17 @@ export function DayStrip({
           </button>
         );
       })}
+      {onNewer && (
+        <button
+          type="button"
+          className="log-strip-page"
+          aria-label="Newer days"
+          title="Newer days"
+          onClick={onNewer}
+        >
+          ›
+        </button>
+      )}
     </div>
   );
 }
@@ -104,7 +132,7 @@ export function DayHeader({
   tz: TimeZoneContextValue;
   day: string;
   today: string;
-  /** The oldest day the strip offers — no stepping past it. */
+  /** The oldest day the tab may browse (its retention) — no stepping past it. */
   first: string;
   /** "99 shown of 1,383" and the like; empty while unknown. */
   count: string;
