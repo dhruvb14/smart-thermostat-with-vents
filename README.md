@@ -54,7 +54,7 @@ Drilling into a single thermostat reveals time-series charts (heating hours per 
 ![Metrics per thermostat continued](screenshots/07_Metrics_per_thermostat_2.png)
 ![Metrics per thermostat continued](screenshots/08_Metrics_per_thermostat_3.png)
 
-The Logs page reads one house-local day at a time: a 14-day strip to jump between days, a day header that stays pinned while you scroll, search, and filters by level, category, thermostat and room. The Events tab streams every significant event in real time — vent opens/closes, cycle transitions, setpoint changes, presence detections — with expandable JSON detail.
+The Logs page reads one house-local day at a time: a day strip to jump between days (14 at a time, paging back through your whole retention window), a day header that stays pinned while you scroll, search, and filters by level, category, thermostat and room. The Events tab streams every significant event in real time — vent opens/closes, cycle transitions, setpoint changes, presence detections — with expandable JSON detail.
 
 ![Logs](screenshots/09_Logs.png)
 
@@ -340,7 +340,7 @@ It updates in real time via WebSocket.
 
 ## Logs
 
-The **Logs** page shows one day at a time, in house time. A strip of the last 14 days jumps between them, the day's header stays pinned while you scroll, and a Filters sheet narrows the list with a count beside each choice.
+The **Logs** page shows one day at a time, in house time. A strip of days jumps between them, 14 at a time, and pages back as far as your log retention reaches; the day's header stays pinned while you scroll, and a Filters sheet narrows the list with a count beside each choice.
 
 **Events** — every significant event: vent opens/closes, cycle starts/ends, setpoint changes, presence detections, API mutations, system enable/disable. Search the message text and filter by level, category, thermostat and room. Look-alike rows a few seconds apart fold together. Click any entry to expand JSON details. Today's view updates live; Pause stops it.
 

@@ -196,7 +196,9 @@ the engine as of v0.35.0** — don't expect those rows in fresh data.
 
 The **Logs** page (`frontend/src/pages/Logs.tsx`) has three tabs: **Events**,
 **Cycles**, **Retention**. Both log tabs show ONE house-local day at a time
-(14-day strip, pinned day header, Filters sheet with per-day counts). The
+(14-day strip that pages back through the tab's retention window — event
+log retention for Events, `cycle_log_retention_days` capped by metrics
+retention for Cycles — pinned day header, Filters sheet with per-day counts). The
 list scrolls infinitely: 200 rows per page, and when the list's end comes
 within 800px of the viewport an IntersectionObserver loads the next page, then
 the day before under its own header (the "Load more" / "Continue to …" buttons

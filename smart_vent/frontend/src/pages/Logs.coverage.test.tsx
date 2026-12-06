@@ -593,13 +593,16 @@ describe("Logs — coverage", () => {
         <Logs />
       </StrictMode>
     );
+    // The Events tab reads retention too (how far back it may browse), so
+    // count only the Retention tab's own GETs.
+    const base = settlers.length;
     fireEvent.click(screen.getByRole("button", { name: "Retention" }));
 
-    await waitFor(() => expect(settlers.length).toBe(2));
+    await waitFor(() => expect(settlers.length).toBe(base + 2));
 
     // The live effect is the second one; the first was cleaned up.
     await act(async () => {
-      settlers[1]({
+      settlers[base + 1]({
         event_log_retention_days: 90,
         cycle_log_retention_days: 365,
         metrics_retention_days: 1825,
@@ -610,7 +613,7 @@ describe("Logs — coverage", () => {
 
     fireEvent.change(eventInput, { target: { value: "45" } });
     await act(async () => {
-      settlers[0]({
+      settlers[base]({
         event_log_retention_days: 7,
         cycle_log_retention_days: 30,
         metrics_retention_days: 365,
@@ -645,13 +648,16 @@ describe("Logs — coverage", () => {
         <Logs />
       </StrictMode>
     );
+    // The Events tab reads retention too (how far back it may browse), so
+    // count only the Retention tab's own GETs.
+    const base = settlers.length;
     fireEvent.click(screen.getByRole("button", { name: "Retention" }));
 
-    await waitFor(() => expect(settlers.length).toBe(2));
+    await waitFor(() => expect(settlers.length).toBe(base + 2));
 
     // The live effect is the second one; the first was cleaned up.
     await act(async () => {
-      settlers[1].resolve({
+      settlers[base + 1].resolve({
         event_log_retention_days: 90,
         cycle_log_retention_days: 365,
         metrics_retention_days: 1825,
@@ -660,7 +666,7 @@ describe("Logs — coverage", () => {
     expect(await screen.findByDisplayValue("90")).toBeInTheDocument();
 
     await act(async () => {
-      settlers[0].reject(new Error("navigated away"));
+      settlers[base].reject(new Error("navigated away"));
     });
 
     expect(screen.queryByText(LOAD_FAILED_WARNING)).not.toBeInTheDocument();

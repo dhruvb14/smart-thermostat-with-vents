@@ -158,14 +158,97 @@ function weekdayName(tz: ReturnType<typeof useTimeZone>, day: string): string {
   return tz.format(noonOf(tz, day), "date", { weekday: "long" });
 }
 
-/** The day strip's window and the picked day, pinned to the demo week under CI. */
-function useDayRange() {
+/** How many days back (today included) a tab may browse, from the saved retention. */
+type BrowseDays = (r: LogRetentionSettings) => number;
+/** Events: everything the purge has not deleted yet. */
+const eventBrowseDays: BrowseDays = (r) => r.event_log_retention_days;
+/**
+ * Cycles: the Cycles-tab display window, never wider than what metrics
+ * retention keeps (0 = forever) — the same floor `GET /api/logs` applies.
+ */
+const cycleBrowseDays: BrowseDays = (r) =>
+  r.metrics_retention_days
+    ? Math.min(r.cycle_log_retention_days, r.metrics_retention_days)
+    : r.cycle_log_retention_days;
+
+const minDay = (a: string, b: string) => (a < b ? a : b);
+const maxDay = (a: string, b: string) => (a > b ? a : b);
+
+/**
+ * The picked day, the oldest day the tab may browse, and the strip's
+ * STRIP_DAYS-day window, pinned to the demo week under CI.
+ *
+ * The oldest day comes from the saved retention, so the page reaches back as
+ * far as the data is kept — not just the 14 days the strip shows at a time.
+ * (It used to stop at the strip's first day, so with 365-day retention
+ * nothing older than two weeks could be opened.) The strip pages through that
+ * range 14 days at a time, and follows the picked day when the header's
+ * arrows step past its edge.
+ */
+function useDayRange(browseDays: BrowseDays) {
   const tz = useTimeZone();
   const [today] = useState(() => ciPinned(tz.today(), CI_LOGS_DAYS.end));
-  const [first] = useState(() => ciPinned(addDays(today, 1 - STRIP_DAYS), CI_LOGS_DAYS.start));
+  // Until the saved retention arrives (or if it can't be read), the strip's
+  // own window is the floor — the page's behaviour before retention-backed
+  // browsing.
+  const [oldest, setOldest] = useState(() =>
+    ciPinned(addDays(today, 1 - STRIP_DAYS), CI_LOGS_DAYS.start)
+  );
+  useEffect(() => {
+    let cancelled = false;
+    getLogRetention()
+      .then((r) => {
+        if (cancelled) return;
+        const days = Math.max(1, browseDays(r));
+        setOldest(ciPinned(addDays(today, 1 - days), CI_LOGS_DAYS.start));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // `browseDays` is a module constant and `today` never changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [day, setDay] = useState(today);
-  // The strip and the header only offer days inside [first, today].
-  return { tz, today, first, day, pick: setDay };
+  const [stripEnd, setStripEnd] = useState(today);
+  const stripStart = maxDay(oldest, addDays(stripEnd, 1 - STRIP_DAYS));
+
+  const pick = (d: string) => {
+    setDay(d);
+    if (d > stripEnd) setStripEnd(d);
+    else if (d < stripStart) setStripEnd(minDay(today, addDays(d, STRIP_DAYS - 1)));
+  };
+  // Page the strip without changing the picked day; absent at either end.
+  const older =
+    stripStart > oldest
+      ? () =>
+          setStripEnd(
+            maxDay(addDays(stripEnd, -STRIP_DAYS), minDay(today, addDays(oldest, STRIP_DAYS - 1)))
+          )
+      : undefined;
+  const newer =
+    stripEnd < today ? () => setStripEnd(minDay(today, addDays(stripEnd, STRIP_DAYS))) : undefined;
+
+  return { tz, today, oldest, stripStart, stripEnd, day, pick, older, newer };
+}
+
+/**
+ * The summary request's day range: the strip's window, stretched to cover the
+ * picked day and every day the list has continued into so their headers keep
+ * their counts — unless that would pass the endpoint's 92-day span, when it
+ * falls back to the strip alone (those headers then show no count).
+ */
+const SUMMARY_MAX_DAYS = 92;
+function summaryRange(
+  stripStart: string,
+  stripEnd: string,
+  day: string,
+  loadedOldest: string
+): { start: string; end: string } {
+  const start = minDay(stripStart, minDay(day, loadedOldest));
+  const end = maxDay(stripEnd, day);
+  if (start >= addDays(end, 1 - SUMMARY_MAX_DAYS)) return { start, end };
+  return { start: stripStart, end: stripEnd };
 }
 
 /**
@@ -601,7 +684,8 @@ function fmtRuntime(seconds: number): string {
 }
 
 function CyclesTab() {
-  const { tz, today, first, day, pick } = useDayRange();
+  const { tz, today, oldest, stripStart, stripEnd, day, pick, older, newer } =
+    useDayRange(cycleBrowseDays);
   const [filters, setFilters] = useState<PickedFilters>({});
   const [sheetOpen, setSheetOpen] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -618,17 +702,6 @@ function CyclesTab() {
   );
   const filterKey = JSON.stringify(apiFilters);
 
-  useEffect(() => {
-    let cancelled = false;
-    getCycleLogSummary({ start: first, end: today, day }, apiFilters)
-      .then((s) => !cancelled && setSummary(s))
-      .catch(() => !cancelled && setSummary(null));
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, filterKey, refresh, first, today]);
-
   const fetchPage = useCallback(
     (d: string, offset: number) =>
       getLogs({ limit: PAGE_SIZE, offset, ...zonedDayBounds(tz.zone, d), ...apiFilters }),
@@ -639,6 +712,23 @@ function CyclesTab() {
     `${filterKey}|${refresh}`,
     fetchPage
   );
+
+  const range = summaryRange(
+    stripStart,
+    stripEnd,
+    day,
+    sections.length ? sections[sections.length - 1].day : day
+  );
+  useEffect(() => {
+    let cancelled = false;
+    getCycleLogSummary({ ...range, day }, apiFilters)
+      .then((s) => !cancelled && setSummary(s))
+      .catch(() => !cancelled && setSummary(null));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, filterKey, refresh, range.start, range.end]);
 
   const groups: FilterGroup[] = [
     {
@@ -660,17 +750,19 @@ function CyclesTab() {
   ];
   const filtered = pickedCount(filters) > 0;
   const byDay = new Map((summary?.days ?? []).map((d) => [d.date, d]));
-  const strip: StripDay[] = (summary?.days ?? []).map((d) => ({
-    date: d.date,
-    total: d.total,
-    all: d.all,
-  }));
+  const strip: StripDay[] = (summary?.days ?? [])
+    .filter((d) => d.date >= stripStart && d.date <= stripEnd)
+    .map((d) => ({
+      date: d.date,
+      total: d.total,
+      all: d.all,
+    }));
   const toggle = (key: string, p: Picked) => setFilters((f) => togglePicked(f, key, p));
 
   return (
     <div>
       <div className="card log-controls">
-        {strip.length > 0 && (
+        {summary && (
           <DayStrip
             tz={tz}
             days={strip}
@@ -678,6 +770,8 @@ function CyclesTab() {
             today={today}
             noun="cycles"
             onSelect={pick}
+            onOlder={older}
+            onNewer={newer}
           />
         )}
         <FilterBar
@@ -703,7 +797,7 @@ function CyclesTab() {
               tz={tz}
               day={sec.day}
               today={today}
-              first={first}
+              first={oldest}
               count={count}
               onStep={pick}
             />
@@ -717,7 +811,7 @@ function CyclesTab() {
             <SectionTail
               section={sec}
               isLast={i === sections.length - 1}
-              first={first}
+              first={oldest}
               noun="cycles"
               olderLabel={weekdayName(tz, addDays(sec.day, -1))}
               onLoadMore={() => loadMore(sec)}
@@ -1162,7 +1256,8 @@ function matchesLive(
 }
 
 function EventsTab() {
-  const { tz, today, first, day, pick } = useDayRange();
+  const { tz, today, oldest, stripStart, stripEnd, day, pick, older, newer } =
+    useDayRange(eventBrowseDays);
   const [filters, setFilters] = useState<PickedFilters>({});
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
@@ -1195,17 +1290,6 @@ function EventsTab() {
   );
   const filterKey = JSON.stringify(apiFilters);
 
-  useEffect(() => {
-    let cancelled = false;
-    getEventLogSummary({ start: first, end: today, day }, apiFilters)
-      .then((s) => !cancelled && setSummary(s))
-      .catch(() => !cancelled && setSummary(null));
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [day, filterKey, refresh, first, today]);
-
   const fetchPage = useCallback(
     (d: string, offset: number) =>
       getEventLogs({ limit: PAGE_SIZE, offset, ...zonedDayBounds(tz.zone, d), ...apiFilters }),
@@ -1216,6 +1300,23 @@ function EventsTab() {
     `${filterKey}|${refresh}`,
     fetchPage
   );
+
+  const range = summaryRange(
+    stripStart,
+    stripEnd,
+    day,
+    sections.length ? sections[sections.length - 1].day : day
+  );
+  useEffect(() => {
+    let cancelled = false;
+    getEventLogSummary({ ...range, day }, apiFilters)
+      .then((s) => !cancelled && setSummary(s))
+      .catch(() => !cancelled && setSummary(null));
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [day, filterKey, refresh, range.start, range.end]);
 
   // Live: a new event joins the top of today's list while today is shown.
   const live = useRef({ paused, apiFilters, showingToday: false });
@@ -1264,18 +1365,20 @@ function EventsTab() {
   ];
   const filtered = pickedCount(filters) > 0 || q !== "";
   const byDay = new Map((summary?.days ?? []).map((d) => [d.date, d]));
-  const strip: StripDay[] = (summary?.days ?? []).map((d) => ({
-    date: d.date,
-    total: d.total,
-    alert: d.warning + d.error,
-    all: d.all,
-  }));
+  const strip: StripDay[] = (summary?.days ?? [])
+    .filter((d) => d.date >= stripStart && d.date <= stripEnd)
+    .map((d) => ({
+      date: d.date,
+      total: d.total,
+      alert: d.warning + d.error,
+      all: d.all,
+    }));
   const toggle = (key: string, p: Picked) => setFilters((f) => togglePicked(f, key, p));
 
   return (
     <div>
       <div className="card log-controls">
-        {strip.length > 0 && (
+        {summary && (
           <DayStrip
             tz={tz}
             days={strip}
@@ -1283,6 +1386,8 @@ function EventsTab() {
             today={today}
             noun="events"
             onSelect={pick}
+            onOlder={older}
+            onNewer={newer}
           />
         )}
         <FilterBar
@@ -1319,7 +1424,7 @@ function EventsTab() {
               tz={tz}
               day={sec.day}
               today={today}
-              first={first}
+              first={oldest}
               count={countLabel(byDay.get(sec.day), filtered, "events")}
               onStep={pick}
             />
@@ -1341,7 +1446,7 @@ function EventsTab() {
               <SectionTail
                 section={sec}
                 isLast={i === sections.length - 1}
-                first={first}
+                first={oldest}
                 noun="events"
                 olderLabel={weekdayName(tz, addDays(sec.day, -1))}
                 onLoadMore={() => loadMore(sec)}

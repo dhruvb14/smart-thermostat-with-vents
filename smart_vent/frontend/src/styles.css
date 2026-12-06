@@ -1465,6 +1465,17 @@ tr:hover td {
   font-size: 0.75rem;
   cursor: pointer;
 }
+/* Pages the strip 14 days older / newer, so the whole retention window is
+   reachable; only rendered where there is somewhere to go. */
+.log-strip-page {
+  flex: 0 0 2rem;
+  border-radius: 8px;
+  border: 1px solid var(--gray-200);
+  background: var(--surface);
+  color: var(--gray-700);
+  font-size: 1.1rem;
+  cursor: pointer;
+}
 .log-strip-day.selected {
   border: 2px solid var(--blue-text);
   background: var(--blue-light);

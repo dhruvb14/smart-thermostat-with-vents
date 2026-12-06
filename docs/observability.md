@@ -16,10 +16,10 @@ Cards update in real time — the Dashboard subscribes to the WebSocket and re-r
 
 The **Logs** page shows one house-local day at a time, newest first, so every row is tied to a date even when the clock time alone would be ambiguous. Both log tabs, **Events** and **Cycles**, work the same way:
 
-- A **day strip** at the top shows the last 14 days with a bar for each day's count (events turn the bar's top red when that day had warnings or errors). Tap a day to jump to it.
+- A **day strip** at the top shows 14 days at a time with a bar for each day's count (events turn the bar's top red when that day had warnings or errors). Tap a day to jump to it. The strip's **‹** and **›** buttons page it 14 days older or newer, back as far as the tab's retention reaches: the event log retention for **Events**, and the cycle history retention (capped by metrics retention) for **Cycles**.
 - The selected day's **header stays pinned** under the navigation bar while you scroll, so on a day with thousands of rows you always know which day you are reading. Its ‹ and › buttons step to the previous or next day, and the header shows the day's count ("1,383 events", or "99 shown of 1,383" when a filter is on).
 - A **Filters** button opens a sheet (a bottom sheet on a phone) with chips for each filter value and how many rows that value has on the selected day. Active filters show as removable chips under the search box, and **Reset** clears them.
-- The list scrolls infinitely: as you near the bottom it loads the next 200 rows of the day, and at the end of a day it carries on into the day before under its own pinned header, back to the oldest day in the strip. (**Load more** and **Continue to …** buttons do the same from the keyboard.)
+- The list scrolls infinitely: as you near the bottom it loads the next 200 rows of the day, and at the end of a day it carries on into the day before under its own pinned header, back to the oldest retained day. (**Load more** and **Continue to …** buttons do the same from the keyboard.)
 
 ### Events
 
@@ -68,7 +68,7 @@ The **Logs** page has a third tab, **Retention**, with three independent setting
 | Setting | Default | What it governs |
 |---|---|---|
 | **Event log retention (days)** | 7 | Deletes `event_log` rows past that age. This is the only bound on the event log: there is no row-count cap, so a busy day is kept in full. Each day of a busy house can add thousands of rows, so very long retention grows the database accordingly. No metric reads `event_log`, so this purge costs the Metrics page nothing. |
-| **Cycle history retention (days)** | 30 | A **display window** for the Cycles tab: the day strip never reaches further back than this. Deletes nothing — older cycles stay in the database and stay counted by every chart. |
+| **Cycle history retention (days)** | 30 | A **display window** for the Cycles tab: you can browse back this many days (or as far as metrics retention keeps, if that is shorter). Deletes nothing — older cycles stay in the database and stay counted by every chart. |
 | **Metrics retention (days)** | 365 | Deletes `cycle_logs` past that age, and with them (via `ON DELETE CASCADE`) all four child tables: `room_cycle_states`, `cycle_temp_samples`, `cycle_setpoint_history` and `cycle_vent_events`. Every chart on the Metrics page is computed live from those rows, so this is the only setting that can shorten your charts. It is also a hard cap on the cycle-history window above. `0` keeps everything forever. |
 
 The scheduler runs the purge daily and once on every startup.
