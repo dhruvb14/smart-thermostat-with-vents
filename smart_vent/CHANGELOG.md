@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.44.0
+
+### Added
+
+- fix(logs): browse back through the whole retention window, not just 14 days ([#760](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/760))
+- chore(deps): consolidate 6 Dependabot updates ([#767](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/767))
+### Contributors
+
+- Dhruv Bhavsar
+- github-actions[bot]
+
+---
+
+
 ## 0.43.0
 
 ### Added
