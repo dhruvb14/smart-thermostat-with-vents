@@ -56,7 +56,8 @@ RUN apk upgrade --no-cache \
         "ssl_client>=1.37.0-r32" \
         "apk-tools>=3.0.11-r0" \
         "libapk>=3.0.11-r0" \
-        "libffi>=3.8.2-r0"
+        "libffi>=3.8.3-r0" \
+        "sqlite-libs>=3.54.1-r0"
 
 # On that last floor, and the trap it encodes. libuuid is a SUBPACKAGE of
 # util-linux, and Alpine's security database records fixes against the ORIGIN
@@ -94,7 +95,7 @@ RUN rm -f /usr/bin/tempio
 RUN apk add --no-cache \
     "nodejs>=24.22.3-r0" \
     npm \
-    sqlite
+    "sqlite>=3.54.1-r0"
 
 WORKDIR /app
 
