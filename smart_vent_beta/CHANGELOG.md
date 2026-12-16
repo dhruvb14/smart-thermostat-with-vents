@@ -1,12 +1,11 @@
 # Plenum Beta — Changelog
 
-## 0.44.0-beta.2 — building toward v0.44.0
+## 0.45.0-beta.1 — building toward v0.45.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
-> heading for the next stable release (v0.44.0).
+> heading for the next stable release (v0.45.0).
 
-**Landed on beta since v0.43.0:**
+**Landed on beta since v0.44.0:**
 
-- fix(logs): browse back through the whole retention window, not just 14 days ([#760](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/760))
-- chore(deps): consolidate 6 Dependabot updates ([#767](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/767))
+- chore(deps): bump vite from 8.4.1 to 8.4.2 in /smart_vent/frontend ([#774](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/774))
