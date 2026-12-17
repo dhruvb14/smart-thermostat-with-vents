@@ -205,4 +205,5 @@ def _resolve_ref(schema: dict[str, Any], components: dict[str, Any]) -> dict[str
     if not ref:
         return schema
     name = ref.rsplit("/", 1)[-1]
-    return copy.deepcopy(components.get(name, {}))
+    resolved: dict[str, Any] = copy.deepcopy(components.get(name, {}))
+    return resolved
