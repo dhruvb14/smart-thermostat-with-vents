@@ -640,7 +640,8 @@ class HAClient:
             if not fut.done():
                 fut.cancel()
             raise
-        return await asyncio.wait_for(fut, timeout=10.0)
+        result: dict[Any, Any] = await asyncio.wait_for(fut, timeout=10.0)
+        return result
 
 
 def build_ha_client() -> HAClient:
