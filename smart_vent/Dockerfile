@@ -42,15 +42,15 @@ RUN apk upgrade --no-cache \
         "jq>=1.8.2-r0" \
         "libcrypto3>=3.5.10-r0" \
         "libssl3>=3.5.10-r0" \
-        "libexpat>=2.8.5-r0" \
-        "krb5-libs>=1.22.3-r0" \
-        "bind-libs>=9.20.29-r0" \
-        "bind-tools>=9.20.29-r0" \
-        "curl>=8.22.0-r0" \
-        "libcurl>=8.22.0-r0" \
+        "libexpat>=2.11.0-r0" \
+        "krb5-libs>=1.22.4-r0" \
+        "bind-libs>=9.20.30-r0" \
+        "bind-tools>=9.20.30-r0" \
+        "curl>=8.23.0-r0" \
+        "libcurl>=8.23.0-r0" \
         "libuuid>=2.42.3-r1" \
         "nghttp2-libs>=1.70.0-r0" \
-        "libxml2>=2.13.9-r3" \
+        "libxml2>=2.13.9-r5" \
         "busybox>=1.37.0-r32" \
         "busybox-binsh>=1.37.0-r32" \
         "ssl_client>=1.37.0-r32" \
@@ -93,7 +93,7 @@ RUN rm -f /usr/bin/tempio
 # this RUN string, so raising it re-resolves the layer instead of re-serving a
 # cached, vulnerable node from the GHA build cache.
 RUN apk add --no-cache \
-    "nodejs>=24.22.3-r0" \
+    "nodejs>=24.24.0-r0" \
     npm \
     "sqlite>=3.54.1-r0"
 
