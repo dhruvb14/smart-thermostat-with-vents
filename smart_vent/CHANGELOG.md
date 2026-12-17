@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.44.1
+
+### Added
+
+- chore(deps): consolidate 8 Dependabot updates ([#777](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/777))
+### Contributors
+
+- Dhruv Bhavsar
+- github-actions[bot]
+
+---
+
+
 ## 0.44.0
 
 ### Added
