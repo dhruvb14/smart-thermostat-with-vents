@@ -341,8 +341,8 @@ when adding a docs-like path.
 The throwaway `ci-*` tags are pruned nightly by **`.github/workflows/ci-image-cleanup.yml`** (deletes `ci-*` versions older than `RETENTION_DAYS`; never `:latest` or semver tags).
 
 **Image vulnerability scan (#596).** Every code PR scans the image it just
-built — the `image-scan` job pulls the `ci-<sha>` tag (or `docker load`s the
-fork artifact, exactly as `smoke` does) and Trivy-scans it. Before this, only
+built — the `image-scan` job has Trivy read the `ci-<sha>` tag straight from
+GHCR (or the fork's `docker save` artifact file) and scan it. Before this, only
 release PRs scanned an image, so Alpine/base-image CVEs accumulated invisibly
 for a whole release cycle and landed as a wall of findings on the release PR.
 Rules of the road:
@@ -377,9 +377,16 @@ Rules of the road:
   check that gates the publish — rather than a sibling check. Both call the
   shared composite action `.github/actions/scan-image`, so the two gates cannot
   drift.
-- **Fork PRs are scanned too**, via the `docker load` path; only the SARIF
-  upload is skipped there (a fork's `GITHUB_TOKEN` is read-only). Docs-only
-  PRs skip the whole container pipeline as usual.
+- **Fork PRs are scanned too**, from the `plenum-image` artifact file; only the
+  SARIF upload is skipped there (a fork's `GITHUB_TOKEN` is read-only).
+  Docs-only PRs skip the whole container pipeline as usual.
+- **Never scan through the local Docker daemon.** The scan action pins
+  `TRIVY_IMAGE_SRC=remote` and takes an `image-ref` (registry) or an
+  `image-tar` (file). On the ubuntu-26.04 runner image 20261214 the daemon's
+  image export drops shared layers (containerd image store, moby/moby#49473),
+  and Trivy's default Docker-first source died with `blobs/sha256/… not found
+  in tar` before reporting anything — a red check that says nothing about the
+  image (#780).
 - **Fix findings at the source, don't suppress them**: an apk `>=` floor in
   `smart_vent/Dockerfile` (the floors double as the layer's cache key — a bare
   `apk upgrade` is re-served from cache and upgrades nothing), a dependency
