@@ -179,6 +179,29 @@ runs:
           echo "blocking=$((CRITICAL + HIGH + MEDIUM + SECRETS))"
         } >> "$GITHUB_OUTPUT"
 
+    # The findings table goes to the job summary, which the REST API does not
+    # serve. Anyone reading the job log instead (`gh api …/actions/jobs/<id>/logs`)
+    # used to see the counts and nothing else, so naming the package to fix
+    # meant pulling or rebuilding the image (#780). One line per finding,
+    # blocking first, using the same rule as the counts above. A secret prints
+    # its rule and location only, never the matched text.
+    - name: List findings in the job log
+      if: always() && steps.counts.outputs.blocking != ''
+      shell: bash
+      run: |
+        jq -r '
+          def fixable: (.FixedVersion // "") != "";
+          def blocking: .Severity == "CRITICAL"
+            or ((.Severity == "HIGH" or .Severity == "MEDIUM") and fixable);
+          def row($t): "  \(.Severity)  \(.VulnerabilityID)  \(.PkgName) \(.InstalledVersion) -> \(if fixable then .FixedVersion else "no fix" end)  (\($t))";
+          [.Results[]? | .Target as $t | (.Vulnerabilities // [])[] | {b: blocking, r: row($t)}] as $v
+          | [.Results[]? | .Target as $t | (.Secrets // [])[] | "  SECRET  \(.RuleID)  (\($t):\(.StartLine))"] as $s
+          | (($v | map(select(.b)) | map(.r)) + $s) as $block
+          | ($v | map(select(.b | not)) | map(.r)) as $advisory
+          | "Blocking findings:", (if $block == [] then "  (none)" else $block[] end),
+            "Advisory findings:", (if $advisory == [] then "  (none)" else $advisory[] end)
+        ' trivy-image-output.json
+
     - name: Report findings in the job summary
       if: always()
       shell: bash
