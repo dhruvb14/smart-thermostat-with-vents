@@ -13,7 +13,7 @@ dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     "aiosqlite>=0.22.1",
     "apscheduler>=3.11.3",
     "python-dotenv>=1.2.4",
-    "mcp>=2.3.0",
+    "mcp>=2.4.0",
     "uvicorn>=0.58.0",
     "python-dateutil>=2.9.0.post0",
     "uvloop>=0.24.0; sys_platform != 'win32'",
