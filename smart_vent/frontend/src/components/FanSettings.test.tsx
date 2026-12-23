@@ -326,10 +326,7 @@ describe("FanSettings (#779) — humidity sensor", () => {
       deviceClass: "humidity",
     });
     const input = field("humidity-sensor");
-    expect(input).toHaveAttribute(
-      "placeholder",
-      "The thermostat (search to pick a humidity sensor)"
-    );
+    expect(input).toHaveAttribute("placeholder", "The thermostat (search for a sensor)");
     expect(input).toBeEnabled();
     expect(latest.fan_humidity_entity_id ?? null).toBeNull();
   });

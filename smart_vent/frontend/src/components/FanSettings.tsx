@@ -288,7 +288,7 @@ export default function FanSettings({
               id={id("humidity-sensor")}
               domain="sensor"
               deviceClass="humidity"
-              placeholder="The thermostat (search to pick a humidity sensor)"
+              placeholder="The thermostat (search for a sensor)"
               disabled={!coolingRunOn}
               onSelect={(picked) => setForm((f) => ({ ...f, fan_humidity_entity_id: picked }))}
             />
