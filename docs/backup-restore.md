@@ -14,7 +14,8 @@ The **Settings** page also has a **Restore** button that accepts an `app.db` fil
 
 1. The file is validated (SQLite magic bytes must match).
 2. The current DB is swapped for the uploaded one.
-3. The database connection is reloaded in place — the scheduler keeps running, so you don't need to restart the add-on.
+3. Any running cycle is aborted, and any [fan run](./fan-circulation.md) ends with the fan put back and its held vents re-opened, so nothing is left holding the thermostat or the vents.
+4. The database connection is reloaded in place and the engines are rebuilt from the uploaded data — the scheduler keeps running, so you don't need to restart the add-on. A fan run left open in the backup is handled like one found after a restart.
 
 ## Access control
 

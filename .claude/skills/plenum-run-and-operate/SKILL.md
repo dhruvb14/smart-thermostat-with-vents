@@ -406,6 +406,15 @@ restarts the add-on. On every startup:
    (`cycle_engine.py:1134`) re-engages — per-room monitoring stays frozen and
    overflow conditioning continues instead of the hold restarting or being
    forgotten.
+6. **Fan run resume** (#779): each engine's `FanController.restore`
+   reloads an open `fan_runs` row (extra open rows close as `duplicate open
+   run`), keeping its planned end and held vents, and seeds the
+   circulation idle clock from the latest cycle or fan-run end. The first
+   tick must see the fan still in its on mode; otherwise the run ends as
+   `fan not on after restart` and the fan is left as it is. A **Restore**
+   (`reload_db`) ends any running fan run first, putting the fan back, then
+   rebuilds the engines, so a run open inside the backup is resumed the
+   same way.
 
 ---
 
@@ -523,3 +532,4 @@ Re-verify volatile facts:
 - system_enabled default ON: `sed -n '59p;99p' smart_vent/backend/scheduler.py`.
 - Min-runtime-hold persistence: `grep -n in_min_runtime_hold smart_vent/backend/db.py`.
 - #387 revert: `git show c65d35d --stat`.
+- Fan run resume (#779, added 2026-12-23): `grep -n -A 25 "    async def restore" smart_vent/backend/engine/fan_controller.py`.

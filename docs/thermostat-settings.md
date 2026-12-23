@@ -31,12 +31,30 @@ The two numbers are disabled while the toggle is off. Helper text on the page: *
 
 They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above) and are deliberately not exposed on MQTT: they are install-time preferences, not automation targets.
 
+## Fan
+
+The **Fan** section runs the thermostat's own fan after a cycle (a *purge*) and when the air has sat still for a while (*circulation*). Both are off until you set minutes. [Fan purge and air circulation](./fan-circulation.md) has the full rules, including how rooms are kept from overheating or overcooling.
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| **Run the fan after heating (min)** (`fan_purge_heat_min`) | 0 (off) | 0–30, whole minutes | Keeps the blower on after a heating cycle ends, to move the furnace's leftover heat into the house. Recommended **2–5**. |
+| **Run the fan after cooling (min)** (`fan_purge_cool_min`) | 0 (off) | 0–30, whole minutes | The same after cooling. Recommended **0–2**: it also blows the water on the coil back into the house. |
+| **Not after cooling at or above humidity (%)** (`fan_purge_max_humidity`) | 60 | 1–100, or blank for no limit | Skips or stops the cooling purge at this indoor humidity. |
+| **Circulate for (min)** (`fan_circulation_min`) | 0 (off) | 0–60, whole minutes | Length of one circulation run. |
+| **Once the fan has been idle for (min)** (`fan_circulation_idle_min`) | 60 | 10–720, whole minutes | How long neither a cycle nor the fan has run before circulating. |
+| **Quiet hours from … to …** | none | `HH:MM`, house time | No circulation in this window; both ends or neither. |
+| **Also circulate during vacation** | off | on / off | Circulation is otherwise off during vacation. |
+| **Mode that runs the fan** (`fan_on_mode`) | Auto-detect (`on`) | a mode the thermostat reports | The fan mode used for a run; the list comes from the thermostat. |
+
+None is a temperature. They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above). MQTT exposes only the three durations; the rest are install-time preferences.
+
 ## How these interact with a cycle
 
 - **Overshoot** is applied when the cycle starts; the setpoint is restored to ambient when the cycle ends.
 - **Deadband** is checked per-room at every tick to decide whether a room is calling for heating or cooling. It gates cycle start and mid-cycle join (including reopening a served room that has drifted a full band back past its target); a room's vents close at its exact target, not at the edge of the band.
 - **Total vent count / minimum open fraction** together set the airflow floor — `ceil(total × fraction) − passive_vents_always_open` smart vents must stay open. If too many would close, the ones furthest from target stay open. Bypass-damper systems skip this enforcement.
 - **Max vent closed** and **cycle timeout** are independent safety valves that can fire mid-cycle.
+- **Max vent closed** also bounds a [fan run](./fan-circulation.md#comfort-protection): a vent the run holds closed that long ends the run.
 
 ## Deadband inheritance
 

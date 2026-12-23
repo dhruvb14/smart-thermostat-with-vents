@@ -70,7 +70,7 @@ configs and the controls appear as entities grouped into devices:
 | Device | Contains |
 |---|---|
 | **One per room** | Clear presence, hold temperature, each of that room's schedules, and every room setting (offset, holdover, pre-cool/pre-heat, per-room Eco overrides) |
-| **One per thermostat** | Setpoint bounds, deadband, overshoot, vacation HVAC mode, vacation safety cycles, Eco Mode and its base values, Eco Suspend |
+| **One per thermostat** | Setpoint bounds, deadband, overshoot, vacation HVAC mode, vacation safety cycles, Eco Mode and its base values, Eco Suspend, and the [fan purge and circulation](./fan-circulation.md) durations |
 | **The app** (`Plenum App`) | Vacation mode, its return-at and start-at, the read-only *Vacation State* sensor, system on/off — also the hub device every room and thermostat shows as "Connected via" |
 
 The instance's identity — the topic prefix, prettified (`plenum` → "Plenum",
@@ -123,6 +123,15 @@ stronger boundary. Install-time hardware facts (`total_vents_count`,
 are not automation targets. So are the three [welcome home](./vacation-mode.md#welcome-home)
 settings (`welcome_home_enabled`, `welcome_home_lead_min`, `welcome_home_hours`):
 they are install-time preferences, set once on the Thermostats page.
+
+[Fan purge and circulation](./fan-circulation.md) exposes only its three
+durations, as number entities in minutes: **Fan Purge After Heating**
+(`fan_purge_heat_min`, 0–30), **Fan Purge After Cooling** (`fan_purge_cool_min`,
+0–30) and **Fan Circulation Length** (`fan_circulation_min`, 0–60). `0` turns
+each one off, so an automation can switch the cooling purge off for a humid
+summer, say. The rest (`fan_purge_max_humidity`, `fan_circulation_idle_min`,
+the quiet hours, `fan_circulation_in_vacation` and `fan_on_mode`) are
+install-time preferences and stay on the Thermostats page.
 
 ---
 

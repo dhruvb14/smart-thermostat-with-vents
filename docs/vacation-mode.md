@@ -151,6 +151,10 @@ It is set per thermostat in the **Welcome home** group on the **Thermostats** pa
 | Start (minutes before return) (`welcome_home_lead_min`) | 60 | 0–240 whole minutes | How long before the return the rooms are treated as occupied. 0 means at the return time. |
 | Keep rooms occupied for (hours) (`welcome_home_hours`) | 1 | 0.25–12 | How long the synthetic presence lasts. |
 
+## Fan runs during vacation
+
+A [fan purge](./fan-circulation.md) still follows a vacation safety cycle that ends normally. Air circulation is off for the whole trip unless that thermostat's **Also circulate during vacation** box is ticked. With schedules, presence and holds paused, no room has a target, so the fan's comfort protection judges every room against the envelope instead: `max_setpoint − deadband` while the run pushes warmer, `min_setpoint + deadband` while it pushes cooler. A trip starting or ending, and welcome home firing, end any fan run in progress, with the fan put back.
+
 ## Ending vacation mode
 
 Vacation mode ends automatically at the return date, and normal scheduling resumes on the next tick. To end it early, open the banner and choose **End vacation mode early**. You then get three choices:
@@ -168,5 +172,6 @@ Besides the hold's own lines above, the trip itself logs each transition to the 
 - [Safety features](./safety.md) — the envelope, the airflow floor, short-cycle protection
 - [Thermostat settings](./thermostat-settings.md) — `min_setpoint`, `max_setpoint`, deadband inheritance
 - [Overflow conditioning](./overflow-conditioning.md) — the tiered policy used outside vacation
+- [Fan purge and air circulation](./fan-circulation.md) — running the fan after a cycle and when the air sits still
 - [Presence & motion](./presence.md) — the holdover welcome home writes
 - [MQTT interface](./mqtt.md) — starting or scheduling a trip from a Home Assistant automation
