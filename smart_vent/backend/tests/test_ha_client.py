@@ -804,6 +804,35 @@ class TestSetThermostatHvacMode:
         assert payload["service_data"] == {"entity_id": "climate.main", "hvac_mode": "cool"}
 
 
+class TestSetThermostatFanMode:
+    """climate.set_fan_mode for fan purge / circulation (Issue #779)."""
+
+    async def test_dev_mode_skips_ha_and_logs(self):
+        client = HAClient("ws://ha.local", "tok")
+        client.dev_mode = True
+        mock_logger = AsyncMock()
+        client._dev_logger = mock_logger
+        await client.set_thermostat_fan_mode("climate.main", "on")
+        mock_logger.log.assert_called_once()
+        assert mock_logger.log.call_args[0][2] == "Would set thermostat climate.main fan mode → on"
+        details = mock_logger.log.call_args[0][3]
+        assert details == {"entity_id": "climate.main", "fan_mode": "on", "action": "set_fan_mode"}
+
+    async def test_dev_mode_without_logger_is_noop(self):
+        client = HAClient("ws://ha.local", "tok")
+        client.dev_mode = True
+        # No _ws — would raise if call_service were reached.
+        await client.set_thermostat_fan_mode("climate.main", "auto")
+
+    async def test_real_mode_calls_service(self):
+        client = _make_auto_resolving_client()
+        await client.set_thermostat_fan_mode("climate.main", "on")
+        payload = client._ws.send_json.call_args[0][0]
+        assert payload["domain"] == "climate"
+        assert payload["service"] == "set_fan_mode"
+        assert payload["service_data"] == {"entity_id": "climate.main", "fan_mode": "on"}
+
+
 class TestSetThermostatRangeDevMode:
     async def test_dev_mode_skips_ha_and_logs_range(self):
         client = HAClient("ws://ha.local", "tok")

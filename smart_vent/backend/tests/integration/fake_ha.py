@@ -45,6 +45,12 @@ class FakeHomeAssistant:
         # reads/writes in the engine normalise against this. Default "F";
         # Celsius integration tests set it to "C" and seed °C climate states.
         self.ha_temp_unit: str = "F"
+        # Fan-mode knobs for the fan purge / circulation tests (Issue #779):
+        # whether set_fan_mode is reflected into the climate state (a real
+        # thermostat that ignores the command leaves it unchanged), and whether
+        # the call raises (HA rejecting the service call).
+        self.reflect_fan_mode: bool = True
+        self.fail_fan_mode: bool = False
 
     # ------------------------------------------------------------------
     # Test helpers
@@ -231,6 +237,35 @@ class FakeHomeAssistant:
             "entity_id": entity_id,
             "state": mode,
             "attributes": dict(cur.get("attributes") or {}),
+        }
+
+    async def set_thermostat_fan_mode(self, entity_id: str, fan_mode: str) -> None:
+        if self.dev_mode:
+            await self._dev_log(
+                f"Would set thermostat {entity_id} fan mode → {fan_mode}",
+                {"entity_id": entity_id, "fan_mode": fan_mode, "action": "set_fan_mode"},
+            )
+            return
+        if self.fail_fan_mode:
+            raise RuntimeError("simulated set_fan_mode failure")
+        self.calls.append(
+            ServiceCall(
+                domain="climate",
+                service="set_fan_mode",
+                data={"entity_id": entity_id, "fan_mode": fan_mode},
+            )
+        )
+        if not self.reflect_fan_mode:
+            return
+        # Reflect silently, like set_thermostat_temperature (no dispatch).
+        cur = self._state.get(entity_id, {"state": "heat", "attributes": {}})
+        attrs = dict(cur.get("attributes") or {})
+        attrs["fan_mode"] = fan_mode
+        self._state[entity_id] = {
+            "entity_id": entity_id,
+            "state": cur.get("state", "heat"),
+            "attributes": attrs,
+            "last_updated": datetime.now(UTC).isoformat(),
         }
 
     async def set_thermostat_temperature_range(

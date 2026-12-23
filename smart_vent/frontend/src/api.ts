@@ -125,6 +125,26 @@ export interface ThermostatConfig {
   welcome_home_enabled?: boolean;
   welcome_home_lead_min?: number;
   welcome_home_hours?: number;
+  // Fan purge after cycles + idle air circulation (Issue #779). None of these
+  // is a temperature. Optional so configs from older backends still type.
+  // fan_purge_heat_min / fan_purge_cool_min: whole minutes the blower keeps
+  //   running after a heating / cooling cycle ends normally (0 = off, max 30).
+  // fan_purge_max_humidity: skip or end a cooling purge at or above this
+  //   indoor %RH (null = no limit).
+  // fan_circulation_min: run length once the fan has been idle
+  //   fan_circulation_idle_min minutes (0 = off).
+  // fan_circulation_quiet_start / _end: house-local "HH:MM" with no
+  //   circulation; both or neither.
+  // fan_on_mode: the climate fan mode that runs the blower; null auto-detects "on".
+  fan_purge_heat_min?: number;
+  fan_purge_cool_min?: number;
+  fan_purge_max_humidity?: number | null;
+  fan_circulation_min?: number;
+  fan_circulation_idle_min?: number;
+  fan_circulation_quiet_start?: string | null;
+  fan_circulation_quiet_end?: string | null;
+  fan_circulation_in_vacation?: boolean;
+  fan_on_mode?: string | null;
   // Short-cycle protection. 0 = disabled for either guard.
   // min_cycle_runtime_min: hold a cycle open at least this long before completing.
   // min_cycle_offtime_min: wait at least this long after a cycle ends before starting a new one.
@@ -204,6 +224,20 @@ export interface ZoneStatus {
   cycle_id: string | null;
   cycle_started_at: string | null;
   rooms: RoomLiveStatus[];
+  // Fan purge / circulation run in progress (Issue #779); null when idle.
+  // Optional so older payloads and test fixtures still type.
+  fan_run?: FanRun | null;
+}
+
+export interface FanRun {
+  kind: "purge" | "circulation";
+  // Cycle direction a purge follows; null for circulation.
+  direction: "heating" | "cooling" | null;
+  started_at: string; // ISO-8601 UTC
+  planned_end_at: string; // ISO-8601 UTC
+  fan_mode: string;
+  // Vents held closed so the run cannot push their room past its target.
+  held_vents: string[];
 }
 
 export interface RoomLiveStatus {

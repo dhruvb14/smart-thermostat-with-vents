@@ -375,6 +375,23 @@ class HAClient:
             "climate", "set_hvac_mode", {"entity_id": entity_id, "hvac_mode": mode}
         )
 
+    async def set_thermostat_fan_mode(self, entity_id: str, fan_mode: str) -> None:
+        """Command a climate entity's fan mode (Issue #779), e.g. "on" / "auto"."""
+        if self.dev_mode:
+            log.info("[DEV] Would set %s fan_mode → %s", entity_id, fan_mode)
+            if self._dev_logger:
+                await self._dev_logger.log(
+                    "info",
+                    "dev",
+                    f"Would set thermostat {entity_id} fan mode → {fan_mode}",
+                    {"entity_id": entity_id, "fan_mode": fan_mode, "action": "set_fan_mode"},
+                )
+            return
+        log.info("Setting %s fan_mode → %s", entity_id, fan_mode)
+        await self.call_service(
+            "climate", "set_fan_mode", {"entity_id": entity_id, "fan_mode": fan_mode}
+        )
+
     async def set_thermostat_temperature_range(
         self, entity_id: str, low: float, high: float
     ) -> None:
