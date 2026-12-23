@@ -939,6 +939,21 @@ body {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
 }
+/* A disabled field must not look editable. Without this a disabled
+   .form-control renders exactly like a live one: the thermostat's fan
+   settings keep the humidity and circulation fields disabled until a run time
+   is set, and they read as fields that ignore what you type. It fades the way
+   a disabled .btn does, which reads as disabled in both themes; a darker fill
+   would make a dark-theme field stand out more than a live one. */
+.form-control:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* The caption of a disabled checkbox or radio fades with it. */
+label:has(> input[type="checkbox"]:disabled),
+label:has(> input[type="radio"]:disabled) {
+  color: var(--gray-500);
+}
 .form-control-sm {
   padding: 0.3rem 0.6rem;
   font-size: 0.8rem;
