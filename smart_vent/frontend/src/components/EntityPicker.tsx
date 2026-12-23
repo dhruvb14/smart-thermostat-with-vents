@@ -7,6 +7,11 @@ interface Props {
   placeholder?: string;
   hasAttribute?: string;
   excludeIcon?: string;
+  /** Only entities with this device_class attribute, e.g. "humidity". */
+  deviceClass?: string;
+  /** For a label's htmlFor. */
+  id?: string;
+  disabled?: boolean;
   onSelect: (entityId: string) => void;
 }
 
@@ -15,18 +20,25 @@ export default function EntityPicker({
   placeholder,
   hasAttribute,
   excludeIcon,
+  deviceClass,
+  id,
+  disabled,
   onSelect,
 }: Props) {
   const [query, setQuery] = useState("");
   const [entities, setEntities] = useState<HAEntity[]>([]);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // Keyed on the domains' content: a caller passing an array literal hands
+  // over a new array on every render, which would refetch on every keystroke
+  // in the surrounding form.
+  const domains = Array.isArray(domain) ? domain.join(",") : domain;
 
   useEffect(() => {
-    getHAEntities(domain, { hasAttribute, excludeIcon })
+    getHAEntities(domains, { hasAttribute, excludeIcon, deviceClass })
       .then(setEntities)
       .catch(() => {});
-  }, [domain, hasAttribute, excludeIcon]);
+  }, [domains, hasAttribute, excludeIcon, deviceClass]);
 
   const filtered = entities
     .filter(
@@ -47,6 +59,8 @@ export default function EntityPicker({
   return (
     <div className="entity-picker" ref={ref}>
       <input
+        id={id}
+        disabled={disabled}
         className="form-control"
         placeholder={
           placeholder ?? `Search ${Array.isArray(domain) ? domain.join(" / ") : domain} entities…`

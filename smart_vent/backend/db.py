@@ -223,6 +223,8 @@ CREATE TABLE IF NOT EXISTS thermostat_configs (
     fan_circulation_quiet_end TEXT,
     fan_circulation_in_vacation INTEGER NOT NULL DEFAULT 0,
     fan_on_mode TEXT,
+    fan_entity_id TEXT,
+    fan_humidity_entity_id TEXT,
     min_cycle_runtime_min INTEGER NOT NULL DEFAULT 0,
     min_cycle_offtime_min INTEGER NOT NULL DEFAULT 0,
     cooling_lockout_below_f REAL,
@@ -267,7 +269,8 @@ CREATE TABLE IF NOT EXISTS fan_runs (
     end_reason TEXT,
     fan_mode_before TEXT,
     fan_mode_on TEXT NOT NULL,
-    held_vents TEXT NOT NULL DEFAULT '[]'
+    held_vents TEXT NOT NULL DEFAULT '[]',
+    fan_entity_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_fan_runs_thermostat
     ON fan_runs(thermostat_entity_id, started_at);
@@ -1213,6 +1216,19 @@ MIGRATIONS: tuple[Migration, ...] = (
             "ALTER TABLE thermostat_configs ADD COLUMN fan_on_mode TEXT",
         ),
     ),
+    # The fan switch and the humidity sensor (Issue #779). NULL in both keeps
+    # what every row used before these columns existed: the thermostat's own
+    # fan mode and its own humidity reading. fan_runs records which switch a
+    # run turned on, so the run turns that one back off.
+    Migration(
+        24,
+        "Add the fan switch and humidity sensor columns (Issue #779)",
+        (
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_entity_id TEXT",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_humidity_entity_id TEXT",
+            "ALTER TABLE fan_runs ADD COLUMN fan_entity_id TEXT",
+        ),
+    ),
 )
 
 
@@ -1642,6 +1658,10 @@ def _row_to_tc(row) -> ThermostatConfig:
         else None,
         fan_circulation_in_vacation=bool(_int_col(row, keys, "fan_circulation_in_vacation", 0)),
         fan_on_mode=row["fan_on_mode"] if "fan_on_mode" in keys else None,
+        fan_entity_id=row["fan_entity_id"] if "fan_entity_id" in keys else None,
+        fan_humidity_entity_id=row["fan_humidity_entity_id"]
+        if "fan_humidity_entity_id" in keys
+        else None,
         min_cycle_runtime_min=int(row["min_cycle_runtime_min"] or 0)
         if "min_cycle_runtime_min" in keys
         else 0,
@@ -1693,9 +1713,10 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             welcome_home_enabled,welcome_home_lead_min,welcome_home_hours,
             fan_purge_heat_min,fan_purge_cool_min,fan_purge_max_humidity,
             fan_circulation_min,fan_circulation_idle_min,fan_circulation_quiet_start,
-            fan_circulation_quiet_end,fan_circulation_in_vacation,fan_on_mode)
+            fan_circulation_quiet_end,fan_circulation_in_vacation,fan_on_mode,
+            fan_entity_id,fan_humidity_entity_id)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                  ?,?,?,?,?,?,?,?,?)
+                  ?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(thermostat_entity_id) DO UPDATE SET
              name=excluded.name,
              default_temp=excluded.default_temp,
@@ -1735,7 +1756,9 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
              fan_circulation_quiet_start=excluded.fan_circulation_quiet_start,
              fan_circulation_quiet_end=excluded.fan_circulation_quiet_end,
              fan_circulation_in_vacation=excluded.fan_circulation_in_vacation,
-             fan_on_mode=excluded.fan_on_mode
+             fan_on_mode=excluded.fan_on_mode,
+             fan_entity_id=excluded.fan_entity_id,
+             fan_humidity_entity_id=excluded.fan_humidity_entity_id
         """,
         (
             tc.thermostat_entity_id,
@@ -1778,6 +1801,8 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             tc.fan_circulation_quiet_end,
             int(tc.fan_circulation_in_vacation),
             tc.fan_on_mode,
+            tc.fan_entity_id,
+            tc.fan_humidity_entity_id,
         ),
     )
     await conn.commit()
@@ -2413,6 +2438,7 @@ def _row_to_fan_run(row) -> FanRun:
         ended_at=_dt(row["ended_at"]),
         end_reason=row["end_reason"],
         held_vents=[v for v in held if isinstance(v, str)],
+        fan_entity_id=row["fan_entity_id"],
     )
 
 
@@ -2420,8 +2446,9 @@ async def insert_fan_run(conn: aiosqlite.Connection, run: FanRun) -> None:
     await conn.execute(
         """INSERT INTO fan_runs(
             id, thermostat_entity_id, kind, cycle_id, direction, started_at,
-            planned_end_at, ended_at, end_reason, fan_mode_before, fan_mode_on, held_vents
-           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            planned_end_at, ended_at, end_reason, fan_mode_before, fan_mode_on, held_vents,
+            fan_entity_id
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             run.id,
             run.thermostat_entity_id,
@@ -2435,6 +2462,7 @@ async def insert_fan_run(conn: aiosqlite.Connection, run: FanRun) -> None:
             run.fan_mode_before,
             run.fan_mode_on,
             json.dumps(run.held_vents),
+            run.fan_entity_id,
         ),
     )
     await conn.commit()

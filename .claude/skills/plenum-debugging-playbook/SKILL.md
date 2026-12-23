@@ -63,7 +63,7 @@ All paths relative to repo root; runtime paths are inside the container.
 | 9 | "It's heating when it should cool" / "heat and cool alternate every few minutes" | (a) mode inferred from live `hvac_action` at cycle boundary (heat_cool oscillation); (b) `_read_hvac_mode` fallback defaulting to heat on `idle`; (c) big `temp_offset` or stale sensor flipping the room-temp vote; (d) restored stale cycle mode after restart | `sqlite3 "$DATA_DIR/app.db" "SELECT started_at,mode,ended_reason FROM cycle_logs ORDER BY started_at DESC LIMIT 10;"` — strict cool/heat alternation with minutes-long gaps ⇒ (a); one wrong-direction cycle after restart ⇒ (d) | #29 #38 #48 #26 |
 | 10 | "My scheduled vacation didn't start" (#728) | (a) Plenum was offline across the start **and** the return → trip marked missed, never started; (b) the add-on was downgraded to a pre-#728 version, which ignores `vacation_mode_start_at`; (c) the trip was cancelled or replaced (one pending trip only; a new POST replaces it); (d) clock/zone confusion — the start was typed for a different wall clock than intended | `SELECT key,value FROM system_settings WHERE key LIKE 'vacation%';` — `vacation_missed_notice` non-empty means (a); Events tab `system` lines *Vacation scheduled / edited / cancelled / missed*; `GET /api/settings/vacation-mode` `state` | #728 |
 | 11 | "Rooms weren't warm when I got home" / "welcome home fired twice" (#728) | (a) `welcome_home_enabled` off or `welcome_home_lead_min` too short for the house's recovery; (b) the room has presence holdover 0 or no presence temp at either level (skipped by design); (c) an active schedule outranks presence and targets something else; (d) twice: the return was **moved** after it fired — that deliberately re-arms it for the new return | Events tab *Welcome home started for … N room(s)*; `vacation_welcome_fired` JSON (one key per thermostat per trip); `SELECT room_id, expires_at FROM presence_holdover_state;` right after the fire | #728 |
-| 12 | "The fan runs constantly / won't turn off", "the fan never runs after a cycle", or "a vent is closed while nothing is running" (#779) | (a) an open fan run (purge or circulation) holding vents — by design until it ends; (b) a fan restore the thermostat refused, retried every tick; (c) the ecobee's own **Fan Min On Time** / **Dissipation Time** (not visible over HomeKit) stacking with Plenum's; (d) circulation length close to the idle gap, so runs are near-continuous; (e) a run ended `manual override`, after which Plenum deliberately leaves the fan as the person set it; (f) for a missing purge: the cycle was skipped by a purge check | `SELECT * FROM fan_runs WHERE ended_at IS NULL` (open run, its `held_vents` and `planned_end_at`); `event_log` `category='fan'` for the start/end/skip lines and restore errors; HA `hvac_action: fan` with **no** open `fan_runs` row = the thermostat's own program or another automation, not Plenum | #779 (`docs/fan-circulation.md`) |
+| 12 | "The fan runs constantly / won't turn off", "the fan never runs after a cycle", or "a vent is closed while nothing is running" (#779) | (a) an open fan run (purge or circulation) holding vents — by design until it ends; (b) a fan restore the thermostat (or the fan switch) refused, retried every tick; (c) the ecobee's own **Fan Min On Time** / **Dissipation Time** running the fan on its own; (d) circulation length close to the idle gap, so runs are near-continuous; (e) a run ended `manual override`, after which Plenum deliberately leaves the fan as the person set it; (f) for a missing purge: the cycle was skipped by a purge check, e.g. a picked humidity sensor gone stale | `SELECT * FROM fan_runs WHERE ended_at IS NULL` (open run, its `held_vents` and `planned_end_at`); `event_log` `category='fan'` for the start/end/skip lines and restore errors; HA `hvac_action: fan` with **no** open `fan_runs` row = the thermostat's own program or another automation, not Plenum | #779 (`docs/fan-circulation.md`) |
 
 ---
 
@@ -334,7 +334,11 @@ is a `fan_runs` row and every start, end and skip is a `fan` event. Queries:
   undo that), or `restoring the fan to … failed; retrying`. A refused
   restore is retried every tick and logged as a `fan` error on the first
   failure and every 60th retry; a deferred one waits for an unavailable
-  thermostat to return.
+  thermostat to return. With `fan_entity_id` set the same lines name the
+  switch (`switch.x turned off`, `turning switch.x off failed; retrying`,
+  `switch.x is turned off once it is available`) and `fan_runs.fan_entity_id`
+  records which switch the run turned on; the restore target is always
+  `off`, and `_pending_restore` is `(target, on_mode, switch_or_None)`.
 - **The fan runs with no open run.** HA shows `hvac_action: fan` but
   `fan_runs` has no open row: that is the thermostat's own fan program
   (ecobee **Fan Min On Time** / **Heat/Cool Dissipation Time**, invisible
@@ -351,9 +355,13 @@ is a `fan_runs` row and every start, end and skip is a `fan` event. Queries:
   envelope-restored end), never a timeout or a forced abort. Every other
   miss is a `Fan purge skipped on … — <reason>` line: the cycle ran under
   2 minutes, the HVAC never reported heating/cooling, humidity at or above
-  the limit (cooling only), no usable fan mode, a restore still pending,
+  the limit (cooling only), the picked humidity sensor `has no fresh
+  reading` (stale past `sensor_stale_after_min`; fails closed), no usable
+  fan mode, `the fan switch … is unavailable`, a restore still pending,
   the fan already on, or comfort protection infeasible. `system disabled`
-  and `cycle running` skip silently.
+  and `cycle running` skip silently. A cooling purge that ran with nothing
+  to read humidity from says so at the end of its start line (`… the 60%
+  humidity limit was not applied`).
 - **A step failure never breaks the tick.** `Fan purge/circulation step
   failed for …` in the server log means the fan step raised and was
   swallowed; the cycle engine carried on. A purge still fires on a later

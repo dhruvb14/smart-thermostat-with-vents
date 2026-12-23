@@ -193,6 +193,7 @@ async def test_cooling_purge_runs_and_restores_the_fan(client, fake_ha, tick) ->
     fan_run = next(z for z in status if z["thermostat_entity_id"] == THERMO)["fan_run"]
     assert fan_run["kind"] == "purge" and fan_run["direction"] == "cooling"
     assert fan_run["fan_mode"] == "on" and fan_run["held_vents"] == []
+    assert fan_run["fan_entity_id"] is None
 
     # Next tick: HA now shows the fan on, so the run is confirmed and continues.
     await tick()
@@ -339,6 +340,110 @@ async def test_no_humidity_limit_and_unknown_humidity_both_allow_the_purge(
     await _configure(client, fan_purge_cool_min=5, fan_purge_max_humidity=None)
     await _cool_then_finish(client, fake_ha, tick)
     assert _engine(client).fan.run is not None
+
+
+@pytest.mark.asyncio
+async def test_unknown_humidity_runs_the_purge_and_says_so(client, fake_ha, tick) -> None:
+    """No humidity anywhere: the limit cannot apply, and the Logs page says
+    so rather than only the server log."""
+    _seed_thermostat(fake_ha)  # reports no current_humidity
+    await _add_room(client, fake_ha, "Bedroom", 78.0, target=72.0)
+    await _configure(client, fan_purge_cool_min=5)  # default 60% limit
+    await _cool_then_finish(client, fake_ha, tick)
+    assert _engine(client).fan.run is not None
+    assert (
+        f"Fan purge started on {THERMO} after the cooling cycle — fan on for 5 min; "
+        "the thermostat reports no humidity, so the 60% humidity limit was not applied"
+    ) in await _fan_events(client)
+
+
+HUMIDITY_SENSOR = "sensor.hall_humidity"
+
+
+def _seed_humidity(fake_ha, value: float, *, age_min: float = 0) -> None:
+    fake_ha.seed_state(
+        HUMIDITY_SENSOR,
+        str(value),
+        {"unit_of_measurement": "%", "device_class": "humidity"},
+        last_updated=(datetime.now(UTC) - timedelta(minutes=age_min)).isoformat(),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("thermostat", "sensor", "runs"),
+    [(50, 65, False), (65, 50, True)],
+)
+async def test_a_picked_humidity_sensor_replaces_the_thermostat_reading(
+    client, fake_ha, tick, thermostat, sensor, runs
+) -> None:
+    _seed_thermostat(fake_ha, current_humidity=thermostat)
+    _seed_humidity(fake_ha, sensor)
+    await _add_room(client, fake_ha, "Bedroom", 78.0, target=72.0)
+    await _configure(client, fan_purge_cool_min=5, fan_humidity_entity_id=HUMIDITY_SENSOR)
+    await _cool_then_finish(client, fake_ha, tick)
+    assert (_engine(client).fan.run is not None) is runs
+    events = await _fan_events(client)
+    if runs:
+        assert not any("humidity" in m for m in events)
+    else:
+        assert (
+            f"Fan purge skipped on {THERMO} after the cooling cycle — "
+            "indoor humidity 65% is at or above the 60% limit"
+        ) in events
+
+
+@pytest.mark.asyncio
+async def test_a_stale_humidity_sensor_skips_the_cooling_purge(client, fake_ha, tick) -> None:
+    """A picked sensor that stopped reporting blocks the purge instead of
+    letting it run unchecked: a skipped purge costs a few minutes of fan."""
+    _seed_thermostat(fake_ha, current_humidity=40)
+    _seed_humidity(fake_ha, 45)
+    await _add_room(client, fake_ha, "Bedroom", 78.0, target=72.0)
+    await _configure(client, fan_purge_cool_min=5, fan_humidity_entity_id=HUMIDITY_SENSOR)
+    _seed_humidity(fake_ha, 45, age_min=120)  # past the 30-minute staleness rule
+    await _cool_then_finish(client, fake_ha, tick)
+    assert _engine(client).fan.run is None
+    assert fake_ha.calls_for("set_fan_mode") == []
+    assert (
+        f"Fan purge skipped on {THERMO} after the cooling cycle — "
+        f"the humidity sensor {HUMIDITY_SENSOR} has no fresh reading"
+    ) in await _fan_events(client)
+
+
+@pytest.mark.asyncio
+async def test_a_humidity_sensor_going_stale_ends_a_cooling_purge(client, fake_ha, tick) -> None:
+    _seed_thermostat(fake_ha)
+    _seed_humidity(fake_ha, 45)
+    await _add_room(client, fake_ha, "Bedroom", 78.0, target=72.0)
+    await _configure(client, fan_purge_cool_min=5, fan_humidity_entity_id=HUMIDITY_SENSOR)
+    await _cool_then_finish(client, fake_ha, tick)
+    assert _engine(client).fan.run is not None
+    _seed_humidity(fake_ha, 45, age_min=120)
+    await tick()
+    assert _engine(client).fan.run is None
+    assert (await _fan_rows(client))[0]["end_reason"] == (
+        f"the humidity sensor {HUMIDITY_SENSOR} has no fresh reading"
+    )
+    assert _fan_mode(fake_ha) == "auto"
+
+
+@pytest.mark.asyncio
+async def test_a_heating_purge_ignores_the_humidity_sensor(client, fake_ha, tick) -> None:
+    _seed_thermostat(fake_ha, state="heat", current_temperature=66.0)
+    _seed_humidity(fake_ha, 45)
+    await _add_room(client, fake_ha, "Bedroom", 66.0, target=70.0)
+    await _configure(client, fan_purge_heat_min=3, fan_humidity_entity_id=HUMIDITY_SENSOR)
+    _seed_humidity(fake_ha, 99, age_min=120)  # humid AND stale: neither matters for heat
+    _set_thermostat(fake_ha, hvac_action="heating")
+    await tick()
+    _age_cycle(client)
+    await _set_temp(fake_ha, "Bedroom", 70.0)
+    _set_thermostat(fake_ha, hvac_action="idle")
+    await tick()
+    run = _engine(client).fan.run
+    assert run is not None and run.direction == "heating"
+    assert not any("humidity" in m for m in await _fan_events(client))
 
 
 @pytest.mark.asyncio
@@ -543,7 +648,7 @@ async def test_an_unavailable_thermostat_keeps_the_run_until_its_end(client, fak
     assert fan.run is None
     assert fake_ha.calls_for("set_fan_mode") == []
     assert fake_ha.get_state("cover.office_vent_0")["state"] == "open"
-    assert fan._pending_restore == ("auto", "on")
+    assert fan._pending_restore == ("auto", "on", None)
     assert (await _fan_rows(client))[0]["end_reason"] == (
         "completed while the thermostat was unavailable"
     )
@@ -803,7 +908,7 @@ async def test_a_failed_restore_is_retried_until_it_lands(client, fake_ha, tick)
     _age_run(client, 11)
     await tick()
     assert fan.run is None
-    assert fan._pending_restore == ("auto", "on")
+    assert fan._pending_restore == ("auto", "on", None)
     events = await _fan_events(client)
     assert f"Could not restore the fan on {THERMO} to 'auto' — retrying every minute" in events
     assert (
@@ -825,7 +930,7 @@ async def test_a_failed_restore_is_retried_until_it_lands(client, fake_ha, tick)
 async def test_a_pending_restore_is_dropped_once_the_fan_is_off(client, fake_ha, tick) -> None:
     await _circulation_zone(client, fake_ha, tick)
     fan = _engine(client).fan
-    fan._pending_restore = ("auto", "on")
+    fan._pending_restore = ("auto", "on", None)
     _set_thermostat(fake_ha, fan_mode="auto")
     await tick()
     assert fan._pending_restore is None
@@ -839,7 +944,7 @@ async def test_a_still_failing_restore_is_logged_again_every_hour(client, fake_h
     await _circulation_zone(client, fake_ha, tick)
     fan = _engine(client).fan
     _set_thermostat(fake_ha, fan_mode="on")
-    fan._pending_restore = ("auto", "on")
+    fan._pending_restore = ("auto", "on", None)
     fan._restore_failures = RESTORE_LOG_EVERY - 1
     fake_ha.fail_fan_mode = True
     await tick()
@@ -855,10 +960,10 @@ async def test_a_pending_restore_waits_while_the_thermostat_is_unavailable(
 ) -> None:
     await _circulation_zone(client, fake_ha, tick)
     fan = _engine(client).fan
-    fan._pending_restore = ("auto", "on")
+    fan._pending_restore = ("auto", "on", None)
     fake_ha.seed_state(THERMO, "unavailable", {})
     await tick()
-    assert fan._pending_restore == ("auto", "on")
+    assert fan._pending_restore == ("auto", "on", None)
     assert fake_ha.calls_for("set_fan_mode") == []
 
 

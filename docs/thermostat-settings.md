@@ -33,20 +33,22 @@ They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (40
 
 ## Fan
 
-The **Fan** section runs the thermostat's own fan after a cycle (a *purge*) and when the air has sat still for a while (*circulation*). Both are off until you set minutes. [Fan purge and air circulation](./fan-circulation.md) has the full rules, including how rooms are kept from overheating or overcooling.
+The **Fan** section runs the HVAC fan, through the thermostat or a switch you pick, after a cycle (a *purge*) and when the air has sat still for a while (*circulation*). Both are off until you set minutes. [Fan purge and air circulation](./fan-circulation.md) has the full rules, including how rooms are kept from overheating or overcooling.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | **Run the fan after heating (min)** (`fan_purge_heat_min`) | 0 (off) | 0–30, whole minutes | Keeps the blower on after a heating cycle ends, to move the furnace's leftover heat into the house. Recommended **2–5**. |
 | **Run the fan after cooling (min)** (`fan_purge_cool_min`) | 0 (off) | 0–30, whole minutes | The same after cooling. Recommended **0–2**: it also blows the water on the coil back into the house. |
 | **Not after cooling at or above humidity (%)** (`fan_purge_max_humidity`) | 60 | 1–100, or blank for no limit | Skips or stops the cooling purge at this indoor humidity. |
+| **Read humidity from** (`fan_humidity_entity_id`) | the thermostat | a `sensor.*` with device class `humidity` | Where that limit reads indoor humidity. A picked sensor that stops reporting skips the cooling purge. |
 | **Circulate for (min)** (`fan_circulation_min`) | 0 (off) | 0–60, whole minutes | Length of one circulation run. |
 | **Once the fan has been idle for (min)** (`fan_circulation_idle_min`) | 60 | 10–720, whole minutes | How long neither a cycle nor the fan has run before circulating. |
 | **Quiet hours from … to …** | none | `HH:MM`, house time | No circulation in this window; both ends or neither. |
 | **Also circulate during vacation** | off | on / off | Circulation is otherwise off during vacation. |
 | **Mode that runs the fan** (`fan_on_mode`) | Auto-detect (`on`) | a mode the thermostat reports | The fan mode used for a run; the list comes from the thermostat. |
+| **Or a switch that runs the fan** (`fan_entity_id`) | none | a `switch.*`, `fan.*` or `input_boolean.*` entity | For a thermostat Home Assistant cannot run the fan on, or a blower run by something else: a run turns this on, then off, and the fan mode does not apply. |
 
-None is a temperature. They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above). MQTT exposes only the three durations; the rest are install-time preferences.
+None is a temperature. They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above; the two entities must exist in Home Assistant and be of the right kind when they change). MQTT exposes only the three durations; the rest are install-time preferences.
 
 ## How these interact with a cycle
 

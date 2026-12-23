@@ -129,9 +129,10 @@ durations, as number entities in minutes: **Fan Purge After Heating**
 (`fan_purge_heat_min`, 0–30), **Fan Purge After Cooling** (`fan_purge_cool_min`,
 0–30) and **Fan Circulation Length** (`fan_circulation_min`, 0–60). `0` turns
 each one off, so an automation can switch the cooling purge off for a humid
-summer, say. The rest (`fan_purge_max_humidity`, `fan_circulation_idle_min`,
-the quiet hours, `fan_circulation_in_vacation` and `fan_on_mode`) are
-install-time preferences and stay on the Thermostats page.
+summer, say. The rest (`fan_purge_max_humidity`, `fan_humidity_entity_id`,
+`fan_circulation_idle_min`, the quiet hours, `fan_circulation_in_vacation`,
+`fan_on_mode` and `fan_entity_id`) are install-time preferences and stay on
+the Thermostats page.
 
 ---
 

@@ -343,16 +343,30 @@ made `_is_at_target` compare in the wrong direction during a cooling cycle's
 idle phase. #38 is the cautionary tale of mode inference gone wrong (skipped
 unavailable sensors, no ambient cross-check, stale restored mode).
 
-Fan control (#779): Plenum writes the blower with `climate.set_fan_mode`
-(`ha_client.set_thermostat_fan_mode`), never a `fan.*` entity — an ecobee
-paired through HomeKit Controller has none. The mode that forces the blower
-on is auto-detected as `on` from `fan_modes` unless `fan_on_mode` names
-another. While only the blower runs, HomeKit reports `hvac_action: fan` with
-the entity `state` still `heat`/`cool`, so the mode-inference precedence
-above is unaffected; the fan controller counts any `hvac_action` other than
-`idle`/`off`, and the fan already in its on mode, as fan activity. Thermostat-side fan programs (ecobee **Fan Min
-On Time**, **Heat/Cool Dissipation Time**) are not exposed over HomeKit and
-stack with Plenum's.
+Fan control (#779): by default Plenum writes the blower with
+`climate.set_fan_mode` (`ha_client.set_thermostat_fan_mode`) — an ecobee
+paired through HomeKit Controller has no `fan.*` entity. The mode that forces
+the blower on is auto-detected as `on` from `fan_modes` unless `fan_on_mode`
+names another. A thermostat that reports no `fan_modes` (or a blower run by
+something else, such as a relay on the fan wire) uses `fan_entity_id`
+instead: a `switch.*` / `fan.*` / `input_boolean.*` that a run turns on with
+its own domain's `turn_on`, then `turn_off` (`ha_client.set_switch`). While
+only the blower runs, HomeKit reports `hvac_action: fan` with the entity
+`state` still `heat`/`cool`, so the mode-inference precedence above is
+unaffected; the fan controller counts any `hvac_action` other than
+`idle`/`off`, the fan already in its on mode, and the fan switch reading
+`on`, as fan activity. Thermostat-side fan programs: ecobee **Fan Min On
+Time** shows as `fan_min_on_time` in HA's native ecobee integration (not
+over HomeKit), and its runs report `hvac_action: fan` either way, so they
+delay Plenum's circulation rather than stack minute for minute; **Heat/Cool
+Dissipation Time** (ecobee's own purge) is invisible in HA and does stack
+with Plenum's purge.
+
+Humidity for the cooling purge's limit comes from `fan_humidity_entity_id`
+(a `sensor.*` with `device_class: humidity`; `%` alone is not enough, a
+battery reports `%` too) or the thermostat's `current_humidity`. Room
+sensors are temperature-only in Plenum; ecobee room sensors report no
+humidity at all.
 
 Unit trap: `climate` temperature attributes report in **HA's configured system
 unit** (`HAClient.ha_temp_unit`, derived from `/api/config`'s `unit_system.temperature`),

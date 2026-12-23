@@ -138,8 +138,9 @@ A [fan purge or circulation run](./fan-circulation.md) runs only the blower, nev
 - **No opposite cycles.** Holding that room is what keeps a heating purge from pushing it past target + deadband and starting a cooling cycle, and the reverse.
 - **Max vent closed** ends a run whose held vent reaches it, and a thermostat that goes unavailable does not stretch a run past its planned length or that limit.
 - **A cycle always wins.** A cycle about to start ends the run first, so the cycle's vent logic starts from the normal all-open idle state.
-- **Never after a fault.** No purge follows a cycle timeout or an abort, and no run starts while the thermostat is off or unavailable.
-- **The fan goes back.** A fan restore that Home Assistant rejects is retried every minute until it lands, because a fan stuck on wastes energy and, after cooling, puts moisture back in the house.
+- **Never after a fault.** No purge follows a cycle timeout or an abort, and no run starts while the thermostat is off or unavailable, even when a fan switch runs the fan.
+- **The fan goes back.** A fan restore that Home Assistant rejects, or a fan switch that will not turn off, is retried every minute until it lands, because a fan stuck on wastes energy and, after cooling, puts moisture back in the house.
+- **Humidity fails closed for a picked sensor.** A cooling purge whose picked humidity sensor has no fresh reading is skipped rather than run blind.
 
 ## Related thermostat safety limits
 

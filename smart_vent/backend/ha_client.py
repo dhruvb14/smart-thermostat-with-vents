@@ -392,6 +392,26 @@ class HAClient:
             "climate", "set_fan_mode", {"entity_id": entity_id, "fan_mode": fan_mode}
         )
 
+    async def set_switch(self, entity_id: str, on: bool) -> None:
+        """Turn a ``switch`` / ``fan`` / ``input_boolean`` on or off (Issue #779).
+
+        The fan purge / circulation runs use this for a thermostat whose
+        integration exposes the blower as a toggle rather than fan modes.
+        """
+        service = "turn_on" if on else "turn_off"
+        if self.dev_mode:
+            log.info("[DEV] Would %s %s", service, entity_id)
+            if self._dev_logger:
+                await self._dev_logger.log(
+                    "info",
+                    "dev",
+                    f"Would turn {'on' if on else 'off'} {entity_id}",
+                    {"entity_id": entity_id, "action": service},
+                )
+            return
+        log.info("Turning %s %s", "on" if on else "off", entity_id)
+        await self.call_service(entity_id.split(".", 1)[0], service, {"entity_id": entity_id})
+
     async def set_thermostat_temperature_range(
         self, entity_id: str, low: float, high: float
     ) -> None:

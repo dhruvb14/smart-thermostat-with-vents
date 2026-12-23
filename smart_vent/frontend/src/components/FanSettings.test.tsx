@@ -52,9 +52,49 @@ const reports = (attributes: Record<string, unknown>) =>
     [ENTITY]: { state: "heat", numeric: null, unit: "", attributes },
   });
 
+/** Answer each getEntityStates call per entity: the thermostat plus `others`. */
+const live = (
+  attributes: Record<string, unknown>,
+  others: Record<string, api.EntityState | null>
+) =>
+  vi.mocked(api.getEntityStates).mockImplementation(async (ids) => {
+    const all: Record<string, api.EntityState | null> = {
+      [ENTITY]: { state: "heat", numeric: null, unit: "", attributes },
+      ...others,
+    };
+    return Object.fromEntries(ids.map((i) => [i, all[i] ?? null]));
+  });
+
+const SENSOR = "sensor.hall_humidity";
+const SWITCH = "switch.hvac_fan";
+const humidityAt = (value: number | null): api.EntityState => ({
+  state: value === null ? "unavailable" : String(value),
+  numeric: value,
+  unit: "%",
+  attributes: { device_class: "humidity" },
+});
+const switchAt = (state: string): api.EntityState => ({
+  state,
+  numeric: null,
+  unit: "",
+  attributes: {},
+});
+
+/** Type into an EntityPicker and pick the option showing `entityId`. */
+const pick = async (input: HTMLInputElement, entityId: string) => {
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: entityId } });
+  fireEvent.mouseDown(await screen.findByText(entityId));
+  await act(async () => {});
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   reports({ fan_modes: ["on", "auto"], fan_mode: "auto" });
+  vi.mocked(api.getHAEntities).mockResolvedValue([
+    { entity_id: SENSOR, state: "48", friendly_name: "Hall humidity" },
+    { entity_id: SWITCH, state: "off", friendly_name: "HVAC fan" },
+  ]);
 });
 
 describe("FanSettings (#779) — inputs", () => {
@@ -208,7 +248,7 @@ describe("FanSettings (#779) — what the thermostat reports", () => {
     await renderFan();
     const notice = screen.getByTestId("fan-notice");
     expect(notice).toHaveTextContent(
-      "Home Assistant reports no fan modes for this thermostat, so Plenum cannot run its fan: these settings do nothing until it does."
+      "Home Assistant reports no fan modes for this thermostat, so Plenum cannot run its fan through it. Pick a switch that runs the fan below, or these settings do nothing."
     );
     // Nothing is switched on, so it is a hint, not a warning.
     expect(notice).toHaveClass("form-hint");
@@ -274,5 +314,213 @@ describe("FanSettings (#779) — what the thermostat reports", () => {
     });
     // Nothing was rendered, so nothing could be written; no React warning either.
     expect(screen.queryByTestId("fan-settings-group")).not.toBeInTheDocument();
+  });
+});
+
+describe("FanSettings (#779) — humidity sensor", () => {
+  it("reads the thermostat until a sensor is picked, and only offers humidity sensors", async () => {
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5 });
+    expect(api.getHAEntities).toHaveBeenCalledWith("sensor", {
+      hasAttribute: undefined,
+      excludeIcon: undefined,
+      deviceClass: "humidity",
+    });
+    const input = field("humidity-sensor");
+    expect(input).toHaveAttribute(
+      "placeholder",
+      "The thermostat (search to pick a humidity sensor)"
+    );
+    expect(input).toBeEnabled();
+    expect(latest.fan_humidity_entity_id ?? null).toBeNull();
+  });
+
+  it("is off until the fan runs after cooling", async () => {
+    await renderFan();
+    expect(field("humidity-sensor")).toBeDisabled();
+  });
+
+  it("picks a sensor, shows its reading and goes back to the thermostat", async () => {
+    live({ fan_modes: ["on", "auto"], current_humidity: 44 }, { [SENSOR]: humidityAt(51.4) });
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5 });
+    expect(screen.getByTestId("fan-humidity-now")).toHaveTextContent(
+      "This thermostat reads 44% indoor humidity right now."
+    );
+    await pick(field("humidity-sensor"), SENSOR);
+    expect(latest.fan_humidity_entity_id).toBe(SENSOR);
+    expect(screen.getByTestId("fan-humidity-sensor")).toHaveTextContent(SENSOR);
+    expect(screen.getByTestId("fan-humidity-sensor-now")).toHaveTextContent(
+      `${SENSOR} reads 51% right now.`
+    );
+    // The thermostat's own reading is no longer what the limit uses.
+    expect(screen.queryByTestId("fan-humidity-now")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use the thermostat" }));
+    expect(latest.fan_humidity_entity_id).toBeNull();
+    expect(screen.queryByTestId("fan-humidity-sensor-now")).not.toBeInTheDocument();
+    expect(screen.getByTestId("fan-humidity-now")).toBeInTheDocument();
+  });
+
+  it("warns when a picked sensor has no reading", async () => {
+    live({ fan_modes: ["on", "auto"] }, { [SENSOR]: humidityAt(null) });
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5, fan_humidity_entity_id: SENSOR });
+    expect(screen.getByTestId("fan-humidity-sensor-now")).toHaveTextContent(
+      `Home Assistant has no reading from ${SENSOR} right now. The fan does not run after cooling until it reports.`
+    );
+  });
+
+  it("treats a failed read of the sensor as no reading", async () => {
+    vi.mocked(api.getEntityStates).mockImplementation(async (ids) => {
+      if (ids[0] === SENSOR) throw new Error("HA down");
+      return { [ENTITY]: { state: "heat", numeric: null, unit: "", attributes: {} } };
+    });
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5, fan_humidity_entity_id: SENSOR });
+    expect(screen.getByTestId("fan-humidity-sensor-now")).toHaveTextContent(
+      `Home Assistant has no reading from ${SENSOR} right now.`
+    );
+  });
+
+  it("never shows an earlier sensor's reading against a new pick", async () => {
+    let resolveSecond!: (v: Record<string, api.EntityState | null>) => void;
+    vi.mocked(api.getEntityStates).mockImplementation((ids) => {
+      if (ids[0] === "sensor.second") return new Promise((r) => (resolveSecond = r));
+      return Promise.resolve({
+        [ENTITY]: { state: "heat", numeric: null, unit: "", attributes: {} },
+        [SENSOR]: humidityAt(48),
+      });
+    });
+    vi.mocked(api.getHAEntities).mockResolvedValue([
+      { entity_id: "sensor.second", state: "50", friendly_name: "Second" },
+    ]);
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5, fan_humidity_entity_id: SENSOR });
+    expect(screen.getByTestId("fan-humidity-sensor-now")).toHaveTextContent(`${SENSOR} reads 48%`);
+    fireEvent.click(screen.getByRole("button", { name: "Use the thermostat" }));
+    await pick(field("humidity-sensor"), "sensor.second");
+    expect(screen.queryByTestId("fan-humidity-sensor-now")).not.toBeInTheDocument();
+    await act(async () => resolveSecond({ "sensor.second": humidityAt(50) }));
+    expect(screen.getByTestId("fan-humidity-sensor-now")).toHaveTextContent(
+      "sensor.second reads 50% right now."
+    );
+  });
+
+  it("drops a sensor read that lands after the settings were closed", async () => {
+    let resolve!: (v: Record<string, api.EntityState | null>) => void;
+    let reject!: (e: Error) => void;
+    const pending = [
+      new Promise<Record<string, api.EntityState | null>>((r) => (resolve = r)),
+      new Promise<Record<string, api.EntityState | null>>((_r, j) => (reject = j)),
+    ];
+    vi.mocked(api.getEntityStates).mockImplementation((ids) =>
+      ids[0] === SENSOR ? pending.shift()! : Promise.resolve({ [ENTITY]: null })
+    );
+    for (let i = 0; i < 2; i++) {
+      const view = await renderFan({ ...FAN_DEFAULTS, fan_humidity_entity_id: SENSOR });
+      view.unmount();
+    }
+    await act(async () => {
+      resolve({ [SENSOR]: humidityAt(48) });
+      reject(new Error("late"));
+    });
+    expect(screen.queryByTestId("fan-humidity-sensor-now")).not.toBeInTheDocument();
+  });
+
+  it("warns when the limit has nothing to read", async () => {
+    reports({ fan_modes: ["on", "auto"] });
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5 });
+    expect(screen.getByTestId("fan-humidity-missing")).toHaveTextContent(
+      "This thermostat reports no humidity, so the 60% limit does nothing and the fan runs after cooling whatever the humidity. Pick a humidity sensor below to use the limit."
+    );
+  });
+
+  it.each([
+    ["the fan does not run after cooling", { fan_purge_cool_min: 0 }],
+    ["there is no limit", { fan_purge_cool_min: 5, fan_purge_max_humidity: null }],
+    ["a sensor is picked", { fan_purge_cool_min: 5, fan_humidity_entity_id: SENSOR }],
+  ])("does not warn about missing humidity when %s", async (_why, fields) => {
+    live({ fan_modes: ["on", "auto"] }, { [SENSOR]: humidityAt(48) });
+    await renderFan({ ...FAN_DEFAULTS, ...fields });
+    expect(screen.queryByTestId("fan-humidity-missing")).not.toBeInTheDocument();
+  });
+
+  it("does not warn before the thermostat has been read", async () => {
+    vi.mocked(api.getEntityStates).mockReturnValue(new Promise(() => {}));
+    await renderFan({ ...FAN_DEFAULTS, fan_purge_cool_min: 5 });
+    expect(screen.queryByTestId("fan-humidity-missing")).not.toBeInTheDocument();
+  });
+});
+
+describe("FanSettings (#779) — the thermostat's own fan program", () => {
+  it("says so when the thermostat already runs its fan every hour", async () => {
+    reports({ fan_modes: ["on", "auto"], fan_min_on_time: 20 });
+    await renderFan();
+    expect(screen.getByTestId("fan-min-on-time")).toHaveTextContent(
+      "This thermostat already runs its fan 20 minutes an hour on its own (its Fan Min On Time setting). Plenum counts those runs as fan time, so circulation here rarely starts; set one of the two to 0 so it is clear which one runs the fan."
+    );
+  });
+
+  it.each([0, "20", null])("says nothing for a Fan Min On Time of %s", async (value) => {
+    reports({ fan_modes: ["on", "auto"], fan_min_on_time: value });
+    await renderFan();
+    expect(screen.queryByTestId("fan-min-on-time")).not.toBeInTheDocument();
+  });
+});
+
+describe("FanSettings (#779) — fan switch", () => {
+  it("uses the fan mode until a switch is picked, and offers switches, fans and helpers", async () => {
+    await renderFan();
+    expect(api.getHAEntities).toHaveBeenCalledWith("switch,fan,input_boolean", {
+      hasAttribute: undefined,
+      excludeIcon: undefined,
+      deviceClass: undefined,
+    });
+    expect(field("switch")).toHaveAttribute("placeholder", "None (search to pick a switch)");
+    expect(field("mode")).toBeEnabled();
+    expect(screen.queryByTestId("fan-switch-now")).not.toBeInTheDocument();
+  });
+
+  it("picks a switch, shows its state and goes back to the fan mode", async () => {
+    live({ fan_modes: ["on", "auto"] }, { [SWITCH]: switchAt("off") });
+    await renderFan({ ...FAN_DEFAULTS, fan_circulation_min: 10 });
+    await pick(field("switch"), SWITCH);
+    expect(latest.fan_entity_id).toBe(SWITCH);
+    expect(screen.getByTestId("fan-switch")).toHaveTextContent(SWITCH);
+    expect(screen.getByTestId("fan-switch-now")).toHaveTextContent(`${SWITCH} is off right now.`);
+    // The fan mode no longer applies.
+    expect(field("mode")).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Use the fan mode" }));
+    expect(latest.fan_entity_id).toBeNull();
+    expect(field("mode")).toBeEnabled();
+    expect(screen.queryByTestId("fan-switch-now")).not.toBeInTheDocument();
+  });
+
+  it("shows a switch that is on", async () => {
+    live({ fan_modes: ["on", "auto"] }, { [SWITCH]: switchAt("on") });
+    await renderFan({ ...FAN_DEFAULTS, fan_entity_id: SWITCH });
+    expect(screen.getByTestId("fan-switch-now")).toHaveTextContent(`${SWITCH} is on right now.`);
+  });
+
+  it.each([
+    ["unavailable", switchAt("unavailable")],
+    ["unknown to Home Assistant", null],
+  ])("says fan runs wait while the switch is %s", async (_why, state) => {
+    live({ fan_modes: ["on", "auto"] }, { [SWITCH]: state });
+    await renderFan({ ...FAN_DEFAULTS, fan_entity_id: SWITCH });
+    expect(screen.getByTestId("fan-switch-now")).toHaveTextContent(
+      `Home Assistant has no state for ${SWITCH} right now, so fan runs wait until it reports.`
+    );
+  });
+
+  it("drops the fan mode notices once a switch runs the fan", async () => {
+    live({}, { [SWITCH]: switchAt("off") });
+    await renderFan({ ...FAN_DEFAULTS, fan_circulation_min: 10 });
+    expect(screen.getByTestId("fan-notice")).toHaveTextContent(/Pick a switch that runs the fan/);
+    await pick(field("switch"), SWITCH);
+    expect(screen.queryByTestId("fan-notice")).not.toBeInTheDocument();
+  });
+
+  it("does not warn that the fan modes could not be read while a switch runs the fan", async () => {
+    vi.mocked(api.getEntityStates).mockRejectedValue(new Error("HA down"));
+    await renderFan({ ...FAN_DEFAULTS, fan_entity_id: SWITCH });
+    expect(screen.queryByTestId("fan-notice")).not.toBeInTheDocument();
   });
 });

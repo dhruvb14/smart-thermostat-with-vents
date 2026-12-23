@@ -116,12 +116,12 @@ async def test_a_purge_is_skipped_when_the_fan_is_already_on(client, fake_ha, ti
 async def test_a_purge_waits_behind_a_failed_restore(client, fake_ha, tick) -> None:
     await _idle_purge_zone(client, fake_ha, tick, fan_mode="on")
     fan = _engine(client).fan
-    fan._pending_restore = ("auto", "on")
+    fan._pending_restore = ("auto", "on", None)
     fake_ha.fail_fan_mode = True
     fan._finished = _finished()
     await fan.step(_conn(client))
     assert fan.run is None
-    assert fan._pending_restore == ("auto", "on")
+    assert fan._pending_restore == ("auto", "on", None)
     assert (
         f"Fan purge skipped on {THERMO} after the cooling cycle — fan restore pending"
     ) in await _fan_events(client)

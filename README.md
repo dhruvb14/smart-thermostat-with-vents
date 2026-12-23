@@ -69,7 +69,7 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Rooms & zones](./docs/rooms-and-zones.md)
 - [Cycle engine](./docs/cycle-engine.md) — how a cycle runs, tick by tick
 - [Vent control methods](./docs/vent-control.md) — open/close, set_position, set_tilt_position, toggle
-- [Fan purge and air circulation](./docs/fan-circulation.md) — run the thermostat's fan after a cycle and when the air has sat still
+- [Fan purge and air circulation](./docs/fan-circulation.md) — run the HVAC fan, through the thermostat or a switch, after a cycle and when the air has sat still
 - [Thermostat settings](./docs/thermostat-settings.md) — overshoot, deadband, safety limits
 - [Safety features](./docs/safety.md) — short-cycle protection, outdoor-temperature cooling lockout
 - [Schedules](./docs/schedules.md) — time blocks and overnight ranges
@@ -102,7 +102,7 @@ Each thermostat zone gets one HVAC cycle engine. When rooms in a zone become act
 5. Monitors each room's average temperature — when a room hits its target (within the deadband) its vents close. If a served room drifts a full deadband past its target, it has live demand again and its vent reopens in the same cycle.
 6. Ends the cycle once every room is at target — the thermostat setpoint is parked at its own ambient reading nudged by the overshoot delta to the idle side of the cycle direction (cooling parks above ambient, heating below), so the HVAC shuts off and cannot self-restart on its own hysteresis before the engine sees real room demand and starts the next cycle.
 
-Between cycles, Plenum can also run the thermostat's fan on its own: for a few minutes after a cycle, to move the heat or cold left in the ducts into the house, and after the fan has sat idle for a while, to keep the air moving. Both are off by default, and rooms the moving air would push past their target are held closed. See [`docs/fan-circulation.md`](./docs/fan-circulation.md).
+Between cycles, Plenum can also run the HVAC fan on its own: for a few minutes after a cycle, to move the heat or cold left in the ducts into the house, and after the fan has sat idle for a while, to keep the air moving. It runs the fan through the thermostat's fan mode, or through a switch you pick when Home Assistant cannot set the thermostat's fan. Both are off by default, and rooms the moving air would push past their target are held closed. See [`docs/fan-circulation.md`](./docs/fan-circulation.md).
 
 Multiple rooms sharing one thermostat are fully supported and are the primary use case.
 

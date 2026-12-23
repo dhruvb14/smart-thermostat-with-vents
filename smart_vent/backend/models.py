@@ -284,6 +284,17 @@ class ThermostatConfig:
     # The climate fan_mode that runs the blower continuously. None means
     # auto-detect "on" from the entity's fan_modes.
     fan_on_mode: str | None = None
+    # A switch.* / fan.* / input_boolean.* entity that runs the blower, for a
+    # thermostat whose integration exposes the fan as a plain toggle instead
+    # of climate fan modes. None means the thermostat's fan mode (above). A
+    # run turns it on and, at the end, back off.
+    fan_entity_id: str | None = None
+    # Where the cooling purge's humidity limit reads indoor humidity: a
+    # sensor.* entity whose device_class is humidity. None means the
+    # thermostat's own current_humidity. A picked sensor with no fresh reading
+    # (sensor_stale_after_min) skips the cooling purge rather than run it
+    # unchecked.
+    fan_humidity_entity_id: str | None = None
     # Short-cycle protection (Issue #208). Rapid stop/start of a compressor is a
     # primary equipment-failure mode.
     # min_cycle_runtime_min: once a cycle starts, defer its normal completion
@@ -509,14 +520,19 @@ class FanRun:
     kind: str  # 'purge' | 'circulation'
     started_at: datetime
     planned_end_at: datetime
-    fan_mode_on: str  # the mode Plenum commanded
-    # The mode to restore at the end: what the thermostat showed before.
+    fan_mode_on: str  # the mode Plenum commanded ("on" for a fan switch)
+    # The mode to restore at the end: what the thermostat showed before (a
+    # fan switch's state before, "off").
     fan_mode_before: str | None = None
     cycle_id: str | None = None  # the cycle a purge follows
     direction: str | None = None  # 'heating' | 'cooling' for a purge
     ended_at: datetime | None = None
     end_reason: str | None = None
     held_vents: list[str] = field(default_factory=list)  # vent entity ids
+    # The switch / fan / input_boolean the run turned on; None when the run
+    # used the thermostat's fan mode. Kept on the run, not read from the
+    # settings, so a run always turns off what it turned on.
+    fan_entity_id: str | None = None
 
 
 @dataclass
@@ -528,10 +544,12 @@ class FanRunStatus:
     direction: str | None
     started_at: datetime
     planned_end_at: datetime
-    fan_mode: str  # the fan_mode Plenum commanded, e.g. "on"
+    fan_mode: str  # the fan_mode Plenum commanded, e.g. "on"; "on" for a fan switch run
     # Vents Plenum is holding closed so the run cannot push their room past
     # its target or comfort band.
     held_vents: list[str] = field(default_factory=list)
+    # The fan switch the run turned on; None when it set the thermostat's fan mode.
+    fan_entity_id: str | None = None
 
 
 @dataclass

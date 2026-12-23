@@ -16,7 +16,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { getEntityStates, type ThermostatConfig } from "../api";
+import { getEntityStates, type EntityState, type ThermostatConfig } from "../api";
 import {
   FAN_CIRCULATION_MAX_MIN,
   FAN_DEFAULT_IDLE_MIN,
@@ -27,6 +27,7 @@ import {
   fanFeatureOn,
 } from "../fan";
 import Alert from "./Alert";
+import EntityPicker from "./EntityPicker";
 import { ZoneHint } from "./Time";
 
 // Each label is a bottom-justified column, so when one caption wraps to two
@@ -56,6 +57,42 @@ const shown = (value: number) => (Number.isNaN(value) ? "" : value);
 interface FanFacts {
   modes: string[];
   humidity: number | null;
+  /** ecobee's own "Fan Min On Time" (minutes an hour), where the integration shows it. */
+  fanMinOnTime: number | null;
+}
+
+/** A finite number, or null. */
+const finite = (raw: unknown) => (typeof raw === "number" && Number.isFinite(raw) ? raw : null);
+
+/** Entities a fan run can turn on and off instead of the thermostat's fan
+ * mode. A module constant: EntityPicker refetches when its domains change. */
+const FAN_SWITCH_DOMAINS = ["switch", "fan", "input_boolean"];
+
+/**
+ * One picked entity's live state, read whenever the pick changes: null while
+ * nothing is picked or the read is in flight, `state: null` when Home
+ * Assistant has none. It fills a hint, never a form value, so a late read
+ * cannot clobber anything typed.
+ */
+function useLiveState(entityId: string | null) {
+  const [read, setRead] = useState<{ id: string; state: EntityState | null } | null>(null);
+  useEffect(() => {
+    if (entityId === null) return;
+    // <StrictMode> runs setup → cleanup → setup; `cancelled` drops the loser.
+    let cancelled = false;
+    getEntityStates([entityId])
+      .then((states) => {
+        if (!cancelled) setRead({ id: entityId, state: states[entityId] ?? null });
+      })
+      .catch(() => {
+        if (!cancelled) setRead({ id: entityId, state: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entityId]);
+  // A read for an earlier pick is not shown against the current one.
+  return read !== null && read.id === entityId ? read : null;
 }
 
 export default function FanSettings({
@@ -81,12 +118,12 @@ export default function FanSettings({
         if (cancelled) return;
         const attrs = states[entityId]?.attributes ?? {};
         const raw = attrs.fan_modes;
-        const humidity = attrs.current_humidity;
         setFacts({
           modes: Array.isArray(raw)
             ? raw.filter((m): m is string => typeof m === "string" && m !== "")
             : [],
-          humidity: typeof humidity === "number" && Number.isFinite(humidity) ? humidity : null,
+          humidity: finite(attrs.current_humidity),
+          fanMinOnTime: finite(attrs.fan_min_on_time),
         });
       })
       .catch(() => {
@@ -96,6 +133,15 @@ export default function FanSettings({
       cancelled = true;
     };
   }, [entityId]);
+
+  // The picked humidity sensor and fan switch, with their live state for the
+  // hints below them.
+  const sensorId = form.fan_humidity_entity_id ?? null;
+  const sensorRead = useLiveState(sensorId);
+  const sensorValue = sensorRead === null ? null : finite(sensorRead.state?.numeric);
+  const switchId = form.fan_entity_id ?? null;
+  const switchRead = useLiveState(switchId);
+  const switchState = switchRead?.state?.state ?? null;
 
   const id = (suffix: string) => `thermo-${entityId}-fan-${suffix}`;
   const minutes = (key: MinutesField, fallback: number) => ({
@@ -123,17 +169,21 @@ export default function FanSettings({
   // selectable, so the picker never shows a choice the form does not hold.
   const options = onMode !== null && !modes.includes(onMode) ? [...modes, onMode] : modes;
 
+  // Every notice is about the thermostat's fan modes, so none applies while
+  // a fan switch runs the fan instead.
   let notice = "";
-  if (factsFailed) {
-    notice =
-      "Couldn't read this thermostat's fan modes from Home Assistant, so the fan mode list only shows the saved choice.";
-  } else if (facts !== null && modes.length === 0) {
-    notice =
-      "Home Assistant reports no fan modes for this thermostat, so Plenum cannot run its fan: these settings do nothing until it does.";
-  } else if (facts !== null && onMode !== null && !modes.includes(onMode)) {
-    notice = `This thermostat does not report the fan mode "${onMode}", so fan runs wait until it does. Pick another mode below.`;
-  } else if (facts !== null && onMode === null && detected === null) {
-    notice = `This thermostat has no fan mode called "on" (it reports ${modes.join(", ")}). Pick the mode that runs its fan below.`;
+  if (switchId === null) {
+    if (factsFailed) {
+      notice =
+        "Couldn't read this thermostat's fan modes from Home Assistant, so the fan mode list only shows the saved choice.";
+    } else if (facts !== null && modes.length === 0) {
+      notice =
+        "Home Assistant reports no fan modes for this thermostat, so Plenum cannot run its fan through it. Pick a switch that runs the fan below, or these settings do nothing.";
+    } else if (facts !== null && onMode !== null && !modes.includes(onMode)) {
+      notice = `This thermostat does not report the fan mode "${onMode}", so fan runs wait until it does. Pick another mode below.`;
+    } else if (facts !== null && onMode === null && detected === null) {
+      notice = `This thermostat has no fan mode called "on" (it reports ${modes.join(", ")}). Pick the mode that runs its fan below.`;
+    }
   }
 
   return (
@@ -214,15 +264,72 @@ export default function FanSettings({
         the house, so that run is skipped, or stopped, once indoor humidity reaches the limit. Leave
         the limit blank for none.
       </div>
-      {facts?.humidity != null && (
+      {sensorId === null && facts?.humidity != null && (
         <div className="form-hint" data-testid="fan-humidity-now">
           {`This thermostat reads ${Math.round(facts.humidity)}% indoor humidity right now.`}
         </div>
       )}
+      {coolingRunOn &&
+        humidityLimit !== null &&
+        sensorId === null &&
+        facts !== null &&
+        facts.humidity === null && (
+          <Alert variant="warning" testId="fan-humidity-missing">
+            {`This thermostat reports no humidity, so the ${humidityLimit}% limit does nothing and the fan runs after cooling whatever the humidity. Pick a humidity sensor below to use the limit.`}
+          </Alert>
+        )}
+      <div style={{ ...ROW_STYLE, maxWidth: 420 }}>
+        <div style={{ flex: "1 1 280px" }}>
+          <label htmlFor={id("humidity-sensor")} className="form-hint" style={{ display: "block" }}>
+            Read humidity from
+          </label>
+          {sensorId === null ? (
+            <EntityPicker
+              id={id("humidity-sensor")}
+              domain="sensor"
+              deviceClass="humidity"
+              placeholder="The thermostat (search to pick a humidity sensor)"
+              disabled={!coolingRunOn}
+              onSelect={(picked) => setForm((f) => ({ ...f, fan_humidity_entity_id: picked }))}
+            />
+          ) : (
+            <div style={{ display: "flex", gap: ".5rem", alignItems: "center", flexWrap: "wrap" }}>
+              <code id={id("humidity-sensor")} data-testid="fan-humidity-sensor">
+                {sensorId}
+              </code>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setForm((f) => ({ ...f, fan_humidity_entity_id: null }))}
+              >
+                Use the thermostat
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      {sensorRead !== null && (
+        <div className="form-hint" data-testid="fan-humidity-sensor-now">
+          {sensorValue === null
+            ? `Home Assistant has no reading from ${sensorRead.id} right now. The fan does not run after cooling until it reports.`
+            : `${sensorRead.id} reads ${Math.round(sensorValue)}% right now.`}
+        </div>
+      )}
+      <div className="form-hint">
+        The limit reads the thermostat&rsquo;s own humidity unless you pick a sensor. Pick one if
+        the thermostat reports none, or if you have one at the main return, which reads the whole
+        house&rsquo;s air. If a picked sensor stops reporting, the fan does not run after cooling
+        until it reports again.
+      </div>
 
       <div className="text-sm" style={SUBHEAD_STYLE}>
         Air circulation
       </div>
+      {facts?.fanMinOnTime != null && facts.fanMinOnTime > 0 && (
+        <div className="form-hint" data-testid="fan-min-on-time">
+          {`This thermostat already runs its fan ${Math.round(facts.fanMinOnTime)} minutes an hour on its own (its Fan Min On Time setting). Plenum counts those runs as fan time, so circulation here rarely starts; set one of the two to 0 so it is clear which one runs the fan.`}
+        </div>
+      )}
       <div style={ROW_STYLE}>
         <label style={FIELD_STYLE}>
           <span className="form-hint" style={{ display: "block" }}>
@@ -332,30 +439,69 @@ export default function FanSettings({
       </div>
 
       <div className="text-sm" style={SUBHEAD_STYLE}>
-        Fan mode
+        What runs the fan
       </div>
-      <label style={{ ...FIELD_STYLE, maxWidth: 280, marginTop: ".5rem" }}>
-        <span className="form-hint" style={{ display: "block" }}>
-          Mode that runs the fan
-        </span>
-        <select
-          id={id("mode")}
-          className="form-control"
-          value={onMode ?? ""}
-          onChange={(e) => setForm((f) => ({ ...f, fan_on_mode: e.target.value || null }))}
-        >
-          <option value="">{`Auto-detect (${detected ?? "on"})`}</option>
-          {options.map((m) => (
-            <option key={m} value={m}>
-              {modes.includes(m) ? m : `${m} (not reported)`}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div style={ROW_STYLE}>
+        <label style={{ ...FIELD_STYLE, maxWidth: 280 }}>
+          <span className="form-hint" style={{ display: "block" }}>
+            Mode that runs the fan
+          </span>
+          <select
+            id={id("mode")}
+            className="form-control"
+            value={onMode ?? ""}
+            disabled={switchId !== null}
+            onChange={(e) => setForm((f) => ({ ...f, fan_on_mode: e.target.value || null }))}
+          >
+            <option value="">{`Auto-detect (${detected ?? "on"})`}</option>
+            {options.map((m) => (
+              <option key={m} value={m}>
+                {modes.includes(m) ? m : `${m} (not reported)`}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div style={{ ...FIELD_STYLE, flex: "1 1 240px" }}>
+          <label htmlFor={id("switch")} className="form-hint" style={{ display: "block" }}>
+            Or a switch that runs the fan
+          </label>
+          {switchId === null ? (
+            <EntityPicker
+              id={id("switch")}
+              domain={FAN_SWITCH_DOMAINS}
+              placeholder="None (search to pick a switch)"
+              onSelect={(picked) => setForm((f) => ({ ...f, fan_entity_id: picked }))}
+            />
+          ) : (
+            <div style={{ display: "flex", gap: ".5rem", alignItems: "center", flexWrap: "wrap" }}>
+              <code id={id("switch")} data-testid="fan-switch">
+                {switchId}
+              </code>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setForm((f) => ({ ...f, fan_entity_id: null }))}
+              >
+                Use the fan mode
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      {switchRead !== null && (
+        <div className="form-hint" data-testid="fan-switch-now">
+          {switchState === "on" || switchState === "off"
+            ? `${switchRead.id} is ${switchState} right now.`
+            : `Home Assistant has no state for ${switchRead.id} right now, so fan runs wait until it reports.`}
+        </div>
+      )}
       <div className="form-hint">
         Plenum switches the thermostat&rsquo;s fan to this mode for each run, then back to the mode
-        it found, usually auto. If you change the fan yourself during a run, Plenum leaves your
-        choice alone. A cycle starting always ends the run first.
+        it found, usually auto. If Home Assistant cannot set this thermostat&rsquo;s fan, or
+        something else runs the blower (a relay on the fan wire, or a helper an automation follows),
+        pick that switch instead: each run turns it on and, at the end, off. Pick the switch for the
+        furnace or air handler blower, not a ceiling fan. If you change the fan yourself during a
+        run, Plenum leaves your choice alone. A cycle starting always ends the run first.
       </div>
     </div>
   );

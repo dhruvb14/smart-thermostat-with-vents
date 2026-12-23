@@ -13,7 +13,7 @@ Use **Off** while you're transitioning from another HVAC control system, or any 
 
 ## Dev Mode
 
-**Dev Mode** intercepts every HA service call that Plenum would make — `climate.set_temperature`, `climate.set_hvac_mode`, `climate.set_fan_mode`, `cover.open_cover`, `cover.close_cover`, `cover.set_cover_position`, `cover.set_cover_tilt_position`, `cover.toggle` — and logs them to the event log instead of sending them to Home Assistant.
+**Dev Mode** intercepts every HA service call that Plenum would make — `climate.set_temperature`, `climate.set_hvac_mode`, `climate.set_fan_mode`, the `turn_on` / `turn_off` of a [fan switch](./fan-circulation.md#a-fan-switch), `cover.open_cover`, `cover.close_cover`, `cover.set_cover_position`, `cover.set_cover_tilt_position`, `cover.toggle` — and logs them to the event log instead of sending them to Home Assistant.
 
 - **On** — the engine runs normally, picks rooms, computes vent moves, but nothing reaches HA. Check the **Logs** page to see what *would* have been sent.
 - **Off** — service calls go through as usual.

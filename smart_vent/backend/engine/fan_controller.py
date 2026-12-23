@@ -202,6 +202,14 @@ def thermostat_available(state: dict | None) -> bool:
     return state.get("state") not in (None, "unavailable", "unknown")
 
 
+def switch_state(state: dict | None) -> str | None:
+    """A fan switch's ``"on"`` / ``"off"``; None while unavailable or unknown."""
+    if not state:
+        return None
+    value = state.get("state")
+    return value if value in ("on", "off") else None
+
+
 def parse_hhmm(value: str | None) -> time | None:
     if not value:
         return None
@@ -290,10 +298,13 @@ class FanController:
         self._cycle_hvac_ran = False
         self._last_activity_at: datetime | None = None
         self._on_mode_hint = "on"
+        # The fan switch the settings name (None = the thermostat's fan mode),
+        # so observe() can count it reading on as fan activity.
+        self._switch_hint: str | None = None
         # A restore that HA rejected: (mode to restore, the on mode it should
-        # replace). Retried every tick until it lands or the fan stops
-        # reading the on mode.
-        self._pending_restore: tuple[str, str] | None = None
+        # replace, the fan switch or None for the thermostat). Retried every
+        # tick until it lands or the fan stops reading the on mode.
+        self._pending_restore: tuple[str, str, str | None] | None = None
         self._restore_failures = 0
         # Last circulation gate announced in the event log (once per episode).
         self._announced_gate: str | None = None
@@ -331,6 +342,7 @@ class FanController:
             planned_end_at=run.planned_end_at,
             fan_mode=run.fan_mode_on,
             held_vents=list(run.held_vents),
+            fan_entity_id=run.fan_entity_id,
         )
 
     def status_dict(self) -> dict | None:
@@ -345,6 +357,7 @@ class FanController:
             "planned_end_at": s.planned_end_at.isoformat(),
             "fan_mode": s.fan_mode,
             "held_vents": s.held_vents,
+            "fan_entity_id": s.fan_entity_id,
         }
 
     def _enabled(self) -> bool:
@@ -384,11 +397,13 @@ class FanController:
         if running and action in ("heating", "cooling"):
             self._cycle_hvac_ran = True
         on_mode = self._run.fan_mode_on if self._run else self._on_mode_hint
+        switch = self._switch_hint
         if (
             running
             or self._run is not None
             or action not in _QUIET_ACTIONS
             or current_fan_mode(state) == on_mode
+            or (switch is not None and switch_state(self._engine._ha.get_state(switch)) == "on")
         ):
             self._last_activity_at = now
 
@@ -476,6 +491,7 @@ class FanController:
             return
         state = self._engine._ha.get_state(self._tid)
         self._on_mode_hint = resolve_on_mode(tc, state) or "on"
+        self._switch_hint = tc.fan_entity_id
         if finished is not None and await self._maybe_start_purge(conn, tc, state, finished, now):
             return
         await self._maybe_start_circulation(conn, tc, state, now)
@@ -494,6 +510,15 @@ class FanController:
             return "thermostat unavailable"
         if (state or {}).get("state") == "off":
             return "thermostat is off"
+        if tc.fan_entity_id:
+            live = switch_state(self._engine._ha.get_state(tc.fan_entity_id))
+            if live is None:
+                return f"the fan switch {tc.fan_entity_id} is unavailable"
+            if self._pending_restore is not None:
+                return "fan restore pending"
+            if live == "on":
+                return "fan already on"
+            return None
         on_mode = resolve_on_mode(tc, state)
         if on_mode is None:
             if tc.fan_on_mode:
@@ -527,7 +552,7 @@ class FanController:
         elif not finished.hvac_ran and not dev:
             skip = "the HVAC never reported heating or cooling during the cycle"
         elif finished.mode == "cooling":
-            skip = self._humidity_block(tc, state, announce_unknown=True)
+            skip = self._humidity_block(tc, state)
         if skip is None:
             skip = self._start_gate(tc, state)
             if skip in ("system disabled", "cycle running"):
@@ -544,25 +569,52 @@ class FanController:
                 {"kind": PURGE, "reason": skip, "cycle_id": finished.cycle_id},
             )
             return False
-        await self._start(conn, tc, state, PURGE, minutes, now, direction, finished.cycle_id)
+        note = None
+        if (
+            direction == "cooling"
+            and tc.fan_purge_max_humidity is not None
+            and self._humidity_reading(tc, state) == (None, None)
+        ):
+            note = (
+                f"the thermostat reports no humidity, so the "
+                f"{tc.fan_purge_max_humidity}% humidity limit was not applied"
+            )
+        await self._start(
+            conn, tc, state, PURGE, minutes, now, direction, finished.cycle_id, note=note
+        )
         return self._run is not None
 
-    def _humidity_block(
-        self, tc: ThermostatConfig, state: dict | None, *, announce_unknown: bool = False
-    ) -> str | None:
+    def _humidity_reading(
+        self, tc: ThermostatConfig, state: dict | None
+    ) -> tuple[float | None, str | None]:
+        """Indoor humidity for the cooling purge's limit: ``(value, problem)``.
+
+        The picked ``fan_humidity_entity_id`` wins; with none picked it is the
+        thermostat's own ``current_humidity``. A picked sensor with no fresh
+        reading (``sensor_stale_after_min``, the room sensors' rule) returns a
+        ``problem`` that blocks the purge: a skipped purge costs a few minutes
+        of fan, a purge in humid air puts the coil's water back in the house.
+        ``(None, None)`` means there is nothing to read at all, so the limit
+        cannot apply; the purge runs and its start event says so.
+        """
+        sensor_id = tc.fan_humidity_entity_id
+        if sensor_id:
+            value = self._engine._ha.get_numeric_state(
+                sensor_id, max_age_min=self._engine._stale_after_min
+            )
+            if value is None:
+                return None, f"the humidity sensor {sensor_id} has no fresh reading"
+            return value, None
+        return current_humidity(state), None
+
+    def _humidity_block(self, tc: ThermostatConfig, state: dict | None) -> str | None:
         limit = tc.fan_purge_max_humidity
         if limit is None:
             return None
-        humidity = current_humidity(state)
-        if humidity is None:
-            if announce_unknown:
-                log.info(
-                    "Cooling purge on %s: thermostat reports no humidity — limit %s%% not applied",
-                    self._tid,
-                    limit,
-                )
-            return None
-        if humidity >= limit:
+        humidity, problem = self._humidity_reading(tc, state)
+        if problem is not None:
+            return problem
+        if humidity is not None and humidity >= limit:
             return f"indoor humidity {humidity:.0f}% is at or above the {limit}% limit"
         return None
 
@@ -622,8 +674,16 @@ class FanController:
         direction: str | None,
         cycle_id: str | None,
         idle_min: int | None = None,
+        note: str | None = None,
     ) -> None:
-        on_mode = resolve_on_mode(tc, state)
+        switch = tc.fan_entity_id
+        before: str | None
+        if switch:
+            on_mode: str | None = "on"
+            before = switch_state(self._engine._ha.get_state(switch))
+        else:
+            on_mode = resolve_on_mode(tc, state)
+            before = current_fan_mode(state)
         assert on_mode is not None  # _start_gate guarantees it
         run = FanRun(
             id=new_id(),
@@ -632,25 +692,32 @@ class FanController:
             started_at=now,
             planned_end_at=now + timedelta(minutes=minutes),
             fan_mode_on=on_mode,
-            fan_mode_before=current_fan_mode(state),
+            fan_mode_before=before,
             cycle_id=cycle_id,
             direction=direction,
+            fan_entity_id=switch,
         )
         # Persist BEFORE commanding: a crash between the two then leaves a
         # record a restart can clean up, never a fan on with no record.
         await db.insert_fan_run(conn, run)
         try:
-            await self._engine._ha.set_thermostat_fan_mode(self._tid, on_mode)
+            await self._command(switch, on_mode)
         except Exception:
             log.exception("Failed to turn on the fan for %s", self._tid)
             await db.close_fan_run(conn, run.id, datetime.now(UTC), "command failed")
             self._assume_open = frozenset()
             self._pending_holds = {}
+            refused = (
+                f"could not turn on {switch}" if switch else f"rejected the fan mode {on_mode!r}"
+            )
             await self._log(
                 "error",
-                f"Fan {kind} on {self._tid} could not start — Home Assistant rejected "
-                f"the fan mode {on_mode!r}",
-                {"kind": kind, "fan_mode": on_mode},
+                f"Fan {kind} on {self._tid} could not start — Home Assistant {refused}",
+                {
+                    "kind": kind,
+                    "fan_mode": on_mode,
+                    **({"fan_entity_id": switch} if switch else {}),
+                },
             )
             return
         self._run = run
@@ -665,9 +732,11 @@ class FanController:
             if kind == PURGE
             else f"after the fan sat idle {idle_min} min"
         )
+        fan = f"{switch} on" if switch else f"fan {on_mode}"
         await self._log(
             "info",
-            f"Fan {kind} started on {self._tid} {what} — fan {on_mode} for {minutes} min",
+            f"Fan {kind} started on {self._tid} {what} — {fan} for {minutes} min"
+            + (f"; {note}" if note else ""),
             {
                 "kind": kind,
                 "direction": direction,
@@ -677,6 +746,8 @@ class FanController:
                 "cycle_id": cycle_id,
                 "held_vents": list(run.held_vents),
                 "held_rooms": held_rooms,
+                **({"fan_entity_id": switch} if switch else {}),
+                **({"note": note} if note else {}),
             },
         )
         await self._engine._maybe_broadcast()
@@ -699,7 +770,9 @@ class FanController:
             return "cycle running"
         if (state or {}).get("state") == "off":
             return "thermostat turned off"
-        if tc.fan_on_mode and tc.fan_on_mode != run.fan_mode_on:
+        if (tc.fan_entity_id or None) != run.fan_entity_id:
+            return "fan switch setting changed"
+        if run.fan_entity_id is None and tc.fan_on_mode and tc.fan_on_mode != run.fan_mode_on:
             return "fan mode setting changed"
         minutes = self._current_minutes(tc, run)
         if minutes <= 0:
@@ -736,19 +809,23 @@ class FanController:
         run = self._run
         assert run is not None
         state = self._engine._ha.get_state(self._tid)
-        if not thermostat_available(state):
+        switch = run.fan_entity_id
+        live = (
+            switch_state(self._engine._ha.get_state(switch)) if switch else current_fan_mode(state)
+        )
+        if (live is None) if switch else not thermostat_available(state):
             # Nothing can be commanded or confirmed, so the run is kept — but
             # never past its planned end or the closed-vent watchdog: held
             # vents re-open on time, and the fan restore waits for the
-            # thermostat to come back.
+            # thermostat (or the fan switch) to come back.
             reason = self._held_too_long(tc, run, now)
             if reason is None and now >= run.planned_end_at:
-                reason = "completed while the thermostat was unavailable"
+                where = switch or "the thermostat"
+                reason = f"completed while {where} was unavailable"
             if reason is not None:
                 await self._end(conn, reason, restore=True, defer_restore=True)
             return
         if not self._engine._ha.dev_mode:
-            live = current_fan_mode(state)
             if self._confirmed:
                 if live != run.fan_mode_on:
                     await self._end(conn, "manual override", restore=False)
@@ -943,9 +1020,9 @@ class FanController:
         restored: str | None = None
         deferred: str | None = None
         if restore and defer_restore:
-            deferred = restore_mode_for(run, self._engine._ha.get_state(self._tid))
+            deferred = self._restore_target(run)
             if deferred is not None:
-                self._pending_restore = (deferred, run.fan_mode_on)
+                self._pending_restore = (deferred, run.fan_mode_on, run.fan_entity_id)
                 self._restore_failures = 0
         elif restore:
             restored = await self._restore_fan(run)
@@ -959,16 +1036,26 @@ class FanController:
             except Exception:
                 log.exception("Failed to re-open vents held by fan run %s", run.id)
         self._held_since = {}
+        switch = run.fan_entity_id
         if simulated:
             outcome = "simulated in developer mode, so the fan is left as it is"
         elif not restore:
             outcome = "fan left as it is"
         elif restored is not None:
-            outcome = f"fan restored to {restored}"
+            outcome = f"{switch} turned {restored}" if switch else f"fan restored to {restored}"
         elif deferred is not None:
-            outcome = f"the fan goes back to {deferred} once the thermostat is available"
+            outcome = (
+                f"{switch} is turned {deferred} once it is available"
+                if switch
+                else f"the fan goes back to {deferred} once the thermostat is available"
+            )
         elif self._pending_restore is not None:
-            outcome = f"restoring the fan to {self._pending_restore[0]} failed; retrying"
+            target = self._pending_restore[0]
+            outcome = (
+                f"turning {switch} {target} failed; retrying"
+                if switch
+                else f"restoring the fan to {target} failed; retrying"
+            )
         else:
             outcome = "no fan mode to restore"
         await self._log(
@@ -984,22 +1071,39 @@ class FanController:
         )
         await self._engine._maybe_broadcast()
 
+    def _restore_target(self, run: FanRun) -> str | None:
+        """What a run's end puts the fan back to. A fan switch goes back off:
+        a run only starts while it reads off."""
+        if run.fan_entity_id:
+            return "off"
+        return restore_mode_for(run, self._engine._ha.get_state(self._tid))
+
+    async def _command(self, switch: str | None, mode: str) -> None:
+        """Put the fan in ``mode``: the fan switch on or off, else the
+        thermostat's fan mode."""
+        if switch:
+            await self._engine._ha.set_switch(switch, mode == "on")
+        else:
+            await self._engine._ha.set_thermostat_fan_mode(self._tid, mode)
+
     async def _restore_fan(self, run: FanRun) -> str | None:
-        state = self._engine._ha.get_state(self._tid)
-        target = restore_mode_for(run, state)
+        target = self._restore_target(run)
         if target is None:
             log.warning("Fan run %s on %s: no fan mode known to restore", run.id, self._tid)
             return None
+        switch = run.fan_entity_id
         try:
-            await self._engine._ha.set_thermostat_fan_mode(self._tid, target)
+            await self._command(switch, target)
         except Exception:
             log.exception("Failed to restore fan mode %s on %s", target, self._tid)
-            self._pending_restore = (target, run.fan_mode_on)
+            self._pending_restore = (target, run.fan_mode_on, switch)
             self._restore_failures = 1
             await self._log(
                 "error",
-                f"Could not restore the fan on {self._tid} to {target!r} — retrying every minute",
-                {"fan_mode": target},
+                f"Could not turn {switch} {target} — retrying every minute"
+                if switch
+                else f"Could not restore the fan on {self._tid} to {target!r} — retrying every minute",
+                {"fan_mode": target, **({"fan_entity_id": switch} if switch else {})},
             )
             return None
         return target
@@ -1007,24 +1111,32 @@ class FanController:
     async def _retry_restore(self) -> None:
         pending = self._pending_restore
         assert pending is not None
-        target, on_mode = pending
-        state = self._engine._ha.get_state(self._tid)
-        if not thermostat_available(state):
-            return
-        if current_fan_mode(state) != on_mode:
+        target, on_mode, switch = pending
+        if switch:
+            live = switch_state(self._engine._ha.get_state(switch))
+            if live is None:
+                return
+        else:
+            state = self._engine._ha.get_state(self._tid)
+            if not thermostat_available(state):
+                return
+            live = current_fan_mode(state)
+        if live != on_mode:
             # The fan is no longer in the on mode (someone changed it, or the
             # earlier command landed late) — nothing left to undo.
             self._pending_restore = None
             return
         try:
-            await self._engine._ha.set_thermostat_fan_mode(self._tid, target)
+            await self._command(switch, target)
         except Exception:
             self._restore_failures += 1
             if self._restore_failures % RESTORE_LOG_EVERY == 0:
                 log.exception("Fan restore still failing on %s", self._tid)
                 await self._log(
                     "error",
-                    f"Still cannot restore the fan on {self._tid} to {target!r} "
+                    f"Still cannot turn {switch} {target} after {self._restore_failures} attempts"
+                    if switch
+                    else f"Still cannot restore the fan on {self._tid} to {target!r} "
                     f"after {self._restore_failures} attempts",
                     {"fan_mode": target, "attempts": self._restore_failures},
                 )
@@ -1033,7 +1145,9 @@ class FanController:
         tail = f" after {attempts} attempts" if attempts > 1 else ""
         await self._log(
             "info",
-            f"Fan on {self._tid} restored to {target!r}{tail}",
+            f"{switch} turned {target}{tail}"
+            if switch
+            else f"Fan on {self._tid} restored to {target!r}{tail}",
             {"fan_mode": target, "attempts": attempts},
         )
         self._pending_restore = None

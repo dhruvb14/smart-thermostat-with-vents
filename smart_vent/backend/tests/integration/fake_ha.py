@@ -51,6 +51,9 @@ class FakeHomeAssistant:
         # the call raises (HA rejecting the service call).
         self.reflect_fan_mode: bool = True
         self.fail_fan_mode: bool = False
+        # The same two knobs for a fan switch (switch / fan / input_boolean).
+        self.reflect_switch: bool = True
+        self.fail_switch: bool = False
 
     # ------------------------------------------------------------------
     # Test helpers
@@ -265,6 +268,33 @@ class FakeHomeAssistant:
             "entity_id": entity_id,
             "state": cur.get("state", "heat"),
             "attributes": attrs,
+            "last_updated": datetime.now(UTC).isoformat(),
+        }
+
+    async def set_switch(self, entity_id: str, on: bool) -> None:
+        service = "turn_on" if on else "turn_off"
+        if self.dev_mode:
+            await self._dev_log(
+                f"Would turn {'on' if on else 'off'} {entity_id}",
+                {"entity_id": entity_id, "action": service},
+            )
+            return
+        if self.fail_switch:
+            raise RuntimeError(f"simulated {service} failure")
+        self.calls.append(
+            ServiceCall(
+                domain=entity_id.split(".", 1)[0],
+                service=service,
+                data={"entity_id": entity_id},
+            )
+        )
+        if not self.reflect_switch:
+            return
+        cur = self._state.get(entity_id, {"attributes": {}})
+        self._state[entity_id] = {
+            "entity_id": entity_id,
+            "state": "on" if on else "off",
+            "attributes": dict(cur.get("attributes") or {}),
             "last_updated": datetime.now(UTC).isoformat(),
         }
 

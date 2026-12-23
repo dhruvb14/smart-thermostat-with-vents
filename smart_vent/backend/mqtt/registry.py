@@ -516,9 +516,12 @@ THERMOSTAT_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         "welcome_home_hours",
         # Fan purge / circulation (#779): the durations are exposed above; the
         # rest are install-time preferences about the house and its
-        # thermostat (humidity limit, idle interval, quiet hours, vacation
-        # opt-in, which fan mode runs the blower), not automation targets.
+        # thermostat (humidity limit and its sensor, idle interval, quiet
+        # hours, vacation opt-in, which fan mode or switch runs the blower),
+        # not automation targets.
         "fan_purge_max_humidity",
+        "fan_humidity_entity_id",
+        "fan_entity_id",
         "fan_circulation_idle_min",
         "fan_circulation_quiet_start",
         "fan_circulation_quiet_end",
