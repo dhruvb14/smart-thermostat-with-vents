@@ -688,7 +688,8 @@ class TestRestoreFailureAfterTheTempFileMoved:
 
         scheduler = client.app["scheduler"]
 
-        async def _boom() -> None:
+        async def _boom(restore_from: str) -> None:
+            os.unlink(restore_from)  # the swap consumed the upload
             raise RuntimeError("connection to /secret/path/app.db is poisoned")
 
         monkeypatch.setattr(scheduler, "reload_db", _boom)
