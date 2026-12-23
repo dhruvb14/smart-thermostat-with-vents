@@ -43,7 +43,7 @@ RUN apk upgrade --no-cache \
         "libcrypto3>=3.5.10-r0" \
         "libssl3>=3.5.10-r0" \
         "libexpat>=2.11.0-r0" \
-        "krb5-libs>=1.22.4-r0" \
+        "krb5-libs>=1.22.5-r0" \
         "bind-libs>=9.20.30-r0" \
         "bind-tools>=9.20.30-r0" \
         "curl>=8.23.0-r0" \
@@ -51,9 +51,9 @@ RUN apk upgrade --no-cache \
         "libuuid>=2.42.3-r1" \
         "nghttp2-libs>=1.70.0-r0" \
         "libxml2>=2.13.9-r5" \
-        "busybox>=1.37.0-r32" \
-        "busybox-binsh>=1.37.0-r32" \
-        "ssl_client>=1.37.0-r32" \
+        "busybox>=1.37.0-r35" \
+        "busybox-binsh>=1.37.0-r35" \
+        "ssl_client>=1.37.0-r35" \
         "apk-tools>=3.0.11-r0" \
         "libapk>=3.0.11-r0" \
         "libffi>=3.8.3-r0" \
