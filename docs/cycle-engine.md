@@ -10,6 +10,7 @@ One `CycleEngine` instance runs per thermostat. It ticks every 60 seconds and dr
 4. **Set the thermostat setpoint** past the most demanding room's target by the configured **overshoot** delta, so the HVAC keeps running after the easier rooms are satisfied.
 5. **Monitor** each room's average temperature. When a room hits target (within the deadband), its vents close. A served room re-crossing its target by a small amount is hysteresis noise and does not reopen it (#86) — but if it drifts a full deadband past target, it has live demand again and the engine reopens its vent to resume serving it in this cycle (#503).
 6. **End the cycle** once every room is at target — the thermostat setpoint is parked at its own ambient reading nudged by the **overshoot** delta to the idle side of the cycle direction (cooling parks above ambient, heating below), so the HVAC shuts off and cannot self-restart on its own hysteresis before the engine sees real room demand and starts the next cycle.
+7. **Fan step.** After every tick, whichever way it ended, the thermostat's fan controller decides whether to start, continue or end a [fan purge or circulation run](./fan-circulation.md). It does nothing until a fan setting is switched on, and a fault in it never breaks the tick.
 
 ## Why the mode is locked at cycle start
 
@@ -21,9 +22,13 @@ A room's **trigger** — its `source` (override / schedule / presence) and its `
 
 The cycle is **not** torn down for a trigger change. A teardown would stop the compressor, and with [short-cycle protection](./safety.md) enabled the off-time lockout could then refuse to restart it for several minutes — leaving a room with no conditioning it still needs. A genuine *direction flip* (a room that now needs the opposite of the locked cycle mode) is a separate case, caught earlier: the mode filter drops that room from the cycle, and if no compatible rooms remain the cycle ends.
 
+## Fan runs between cycles
+
+A [fan purge or circulation run](./fan-circulation.md) happens while the engine is idle, and may hold some vents closed. A cycle about to start ends the run first, re-opening those vents and restoring the fan, so the cycle's own vent logic always starts from the normal all-open idle state. A purge follows only a cycle that ended normally: `completed`, `no active rooms`, `no compatible rooms after filtering`, or `vacation mode - envelope restored`. Never a timeout or an abort.
+
 ## Reconciliation
 
-If **reconciliation interval** is set on the thermostat, the engine re-reads the actual state of every vent and the thermostat setpoint from HA mid-cycle on that cadence, and corrects any external overrides (someone using another integration, or a manual tap on the thermostat). Set to `0` to disable.
+If **reconciliation interval** is set on the thermostat, the engine re-reads the actual state of every vent and the thermostat setpoint from HA mid-cycle on that cadence, and corrects any external overrides (someone using another integration, or a manual tap on the thermostat). Set to `0` to disable. Between cycles the same pass re-opens any vent it finds closed, except a vent a fan run is holding closed.
 
 ## Cycle timeout
 
@@ -44,4 +49,4 @@ The `in_min_runtime_hold` flag is persisted, so a server restart mid-hold resume
 
 ## What gets persisted
 
-Every cycle writes a row to the cycle log with start/end timestamps, mode, rooms involved, and per-room state snapshots (reached-target time, vent-closed time, joined-mid-cycle time). Temperature samples and setpoint changes are also captured for the cycle-history drilldown. See [Observability](./observability.md).
+Every cycle writes a row to the cycle log with start/end timestamps, mode, rooms involved, and per-room state snapshots (reached-target time, vent-closed time, joined-mid-cycle time). Temperature samples and setpoint changes are also captured for the cycle-history drilldown. See [Observability](./observability.md). Fan runs are recorded separately, one `fan_runs` row each, so a restart can resume or clean up a run in progress.

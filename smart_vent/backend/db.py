@@ -25,6 +25,7 @@ from .models import (
     CycleSetpointHistory,
     CycleTempSample,
     CycleVentEvent,
+    FanRun,
     PresenceHoldoverState,
     Room,
     RoomCycleState,
@@ -211,6 +212,19 @@ CREATE TABLE IF NOT EXISTS thermostat_configs (
     welcome_home_enabled INTEGER NOT NULL DEFAULT 1,
     welcome_home_lead_min INTEGER NOT NULL DEFAULT 60,
     welcome_home_hours REAL NOT NULL DEFAULT 1.0,
+    -- Fan purge after cycles + idle air circulation (Issue #779). All off by
+    -- default. fan_purge_max_humidity is nullable: NULL = no humidity limit.
+    fan_purge_heat_min INTEGER NOT NULL DEFAULT 0,
+    fan_purge_cool_min INTEGER NOT NULL DEFAULT 0,
+    fan_purge_max_humidity INTEGER DEFAULT 60,
+    fan_circulation_min INTEGER NOT NULL DEFAULT 0,
+    fan_circulation_idle_min INTEGER NOT NULL DEFAULT 60,
+    fan_circulation_quiet_start TEXT,
+    fan_circulation_quiet_end TEXT,
+    fan_circulation_in_vacation INTEGER NOT NULL DEFAULT 0,
+    fan_on_mode TEXT,
+    fan_entity_id TEXT,
+    fan_humidity_entity_id TEXT,
     min_cycle_runtime_min INTEGER NOT NULL DEFAULT 0,
     min_cycle_offtime_min INTEGER NOT NULL DEFAULT 0,
     cooling_lockout_below_f REAL,
@@ -235,6 +249,31 @@ CREATE TABLE IF NOT EXISTS thermostat_configs (
     eco_heating_max_drift REAL NOT NULL DEFAULT 4.0,
     eco_hysteresis_band REAL NOT NULL DEFAULT 2.0
 );
+
+-- Fan runs (Issue #779): each stretch of Plenum holding a thermostat's fan on
+-- for a post-cycle purge or an idle circulation. ended_at NULL = still open
+-- (at most one per thermostat), so a restart mid-run can restore the fan mode
+-- and re-open the vents in held_vents (JSON list of cover entity ids). The
+-- latest ended_at also seeds the circulation idle clock after a restart.
+-- cycle_id is informational only (no FK): pruning cycle history must never
+-- cascade into the record of what the fan was left doing.
+CREATE TABLE IF NOT EXISTS fan_runs (
+    id TEXT PRIMARY KEY,
+    thermostat_entity_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    cycle_id TEXT,
+    direction TEXT,
+    started_at TEXT NOT NULL,
+    planned_end_at TEXT NOT NULL,
+    ended_at TEXT,
+    end_reason TEXT,
+    fan_mode_before TEXT,
+    fan_mode_on TEXT NOT NULL,
+    held_vents TEXT NOT NULL DEFAULT '[]',
+    fan_entity_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fan_runs_thermostat
+    ON fan_runs(thermostat_entity_id, started_at);
 
 -- Eco Suspend (Issue #500): temporary per-thermostat suspension of Eco Mode.
 -- A row means "Eco is suspended for this thermostat until resume_at"; the
@@ -1152,6 +1191,44 @@ MIGRATIONS: tuple[Migration, ...] = (
             "REAL NOT NULL DEFAULT 1.0",
         ),
     ),
+    # Fan purge after cycles + idle air circulation (Issue #779). Every
+    # default is off or neutral, so an upgraded install behaves exactly as
+    # before until someone sets minutes on a thermostat. The fan_runs table
+    # needs no migration: SCHEMA's CREATE TABLE IF NOT EXISTS runs on every
+    # start.
+    Migration(
+        23,
+        "Add fan purge / circulation settings to thermostat_configs (Issue #779)",
+        (
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_purge_heat_min "
+            "INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_purge_cool_min "
+            "INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_purge_max_humidity INTEGER DEFAULT 60",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_circulation_min "
+            "INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_circulation_idle_min "
+            "INTEGER NOT NULL DEFAULT 60",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_circulation_quiet_start TEXT",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_circulation_quiet_end TEXT",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_circulation_in_vacation "
+            "INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_on_mode TEXT",
+        ),
+    ),
+    # The fan switch and the humidity sensor (Issue #779). NULL in both keeps
+    # what every row used before these columns existed: the thermostat's own
+    # fan mode and its own humidity reading. fan_runs records which switch a
+    # run turned on, so the run turns that one back off.
+    Migration(
+        24,
+        "Add the fan switch and humidity sensor columns (Issue #779)",
+        (
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_entity_id TEXT",
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_humidity_entity_id TEXT",
+            "ALTER TABLE fan_runs ADD COLUMN fan_entity_id TEXT",
+        ),
+    ),
 )
 
 
@@ -1525,6 +1602,13 @@ async def get_all_thermostat_configs(
     return [_row_to_tc(r) for r in rows]
 
 
+def _int_col(row, keys, name: str, default: int) -> int:
+    """Integer column, or *default* when the column is missing or NULL."""
+    if name in keys and row[name] is not None:
+        return int(row[name])
+    return default
+
+
 def _row_to_tc(row) -> ThermostatConfig:
     keys = row.keys() if hasattr(row, "keys") else []
     return ThermostatConfig(
@@ -1551,6 +1635,33 @@ def _row_to_tc(row) -> ThermostatConfig:
         welcome_home_hours=float(row["welcome_home_hours"])
         if "welcome_home_hours" in keys and row["welcome_home_hours"] is not None
         else 1.0,
+        fan_purge_heat_min=_int_col(row, keys, "fan_purge_heat_min", 0),
+        fan_purge_cool_min=_int_col(row, keys, "fan_purge_cool_min", 0),
+        # NULL is meaningful here (no humidity limit), so only a MISSING column
+        # falls back to the default.
+        fan_purge_max_humidity=(
+            (
+                int(row["fan_purge_max_humidity"])
+                if row["fan_purge_max_humidity"] is not None
+                else None
+            )
+            if "fan_purge_max_humidity" in keys
+            else 60
+        ),
+        fan_circulation_min=_int_col(row, keys, "fan_circulation_min", 0),
+        fan_circulation_idle_min=_int_col(row, keys, "fan_circulation_idle_min", 60),
+        fan_circulation_quiet_start=row["fan_circulation_quiet_start"]
+        if "fan_circulation_quiet_start" in keys
+        else None,
+        fan_circulation_quiet_end=row["fan_circulation_quiet_end"]
+        if "fan_circulation_quiet_end" in keys
+        else None,
+        fan_circulation_in_vacation=bool(_int_col(row, keys, "fan_circulation_in_vacation", 0)),
+        fan_on_mode=row["fan_on_mode"] if "fan_on_mode" in keys else None,
+        fan_entity_id=row["fan_entity_id"] if "fan_entity_id" in keys else None,
+        fan_humidity_entity_id=row["fan_humidity_entity_id"]
+        if "fan_humidity_entity_id" in keys
+        else None,
         min_cycle_runtime_min=int(row["min_cycle_runtime_min"] or 0)
         if "min_cycle_runtime_min" in keys
         else 0,
@@ -1599,8 +1710,13 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             eco_mode_enabled,eco_cooling_outdoor_threshold,eco_cooling_full_drift_temp,
             eco_cooling_max_drift,eco_heating_outdoor_threshold,eco_heating_full_drift_temp,
             eco_heating_max_drift,eco_hysteresis_band,
-            welcome_home_enabled,welcome_home_lead_min,welcome_home_hours)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            welcome_home_enabled,welcome_home_lead_min,welcome_home_hours,
+            fan_purge_heat_min,fan_purge_cool_min,fan_purge_max_humidity,
+            fan_circulation_min,fan_circulation_idle_min,fan_circulation_quiet_start,
+            fan_circulation_quiet_end,fan_circulation_in_vacation,fan_on_mode,
+            fan_entity_id,fan_humidity_entity_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+                  ?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(thermostat_entity_id) DO UPDATE SET
              name=excluded.name,
              default_temp=excluded.default_temp,
@@ -1631,7 +1747,18 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
              eco_hysteresis_band=excluded.eco_hysteresis_band,
              welcome_home_enabled=excluded.welcome_home_enabled,
              welcome_home_lead_min=excluded.welcome_home_lead_min,
-             welcome_home_hours=excluded.welcome_home_hours
+             welcome_home_hours=excluded.welcome_home_hours,
+             fan_purge_heat_min=excluded.fan_purge_heat_min,
+             fan_purge_cool_min=excluded.fan_purge_cool_min,
+             fan_purge_max_humidity=excluded.fan_purge_max_humidity,
+             fan_circulation_min=excluded.fan_circulation_min,
+             fan_circulation_idle_min=excluded.fan_circulation_idle_min,
+             fan_circulation_quiet_start=excluded.fan_circulation_quiet_start,
+             fan_circulation_quiet_end=excluded.fan_circulation_quiet_end,
+             fan_circulation_in_vacation=excluded.fan_circulation_in_vacation,
+             fan_on_mode=excluded.fan_on_mode,
+             fan_entity_id=excluded.fan_entity_id,
+             fan_humidity_entity_id=excluded.fan_humidity_entity_id
         """,
         (
             tc.thermostat_entity_id,
@@ -1665,6 +1792,17 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             int(tc.welcome_home_enabled),
             tc.welcome_home_lead_min,
             tc.welcome_home_hours,
+            tc.fan_purge_heat_min,
+            tc.fan_purge_cool_min,
+            tc.fan_purge_max_humidity,
+            tc.fan_circulation_min,
+            tc.fan_circulation_idle_min,
+            tc.fan_circulation_quiet_start,
+            tc.fan_circulation_quiet_end,
+            int(tc.fan_circulation_in_vacation),
+            tc.fan_on_mode,
+            tc.fan_entity_id,
+            tc.fan_humidity_entity_id,
         ),
     )
     await conn.commit()
@@ -2265,6 +2403,120 @@ async def purge_cycle_logs(conn: aiosqlite.Connection, older_than_days: int) -> 
     cutoff = (datetime.now(UTC).replace(tzinfo=None) - timedelta(days=older_than_days)).isoformat()
     async with conn.execute(
         "DELETE FROM cycle_logs WHERE started_at < ? AND id NOT LIKE 'demo-%'", (cutoff,)
+    ) as cur:
+        count = cur.rowcount or 0
+    await conn.commit()
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Fan runs (Issue #779)
+# ---------------------------------------------------------------------------
+
+
+def _row_to_fan_run(row) -> FanRun:
+    """Decode a ``fan_runs`` row. A malformed ``held_vents`` blob decodes to an
+    empty list rather than raising: this runs inside startup restore, and an
+    unreadable list only means Plenum cannot re-open what it held, which the
+    idle reconcile pass repairs anyway."""
+    try:
+        held = json.loads(row["held_vents"] or "[]")
+    except (TypeError, ValueError):
+        held = []
+    if not isinstance(held, list):
+        held = []
+    return FanRun(
+        id=row["id"],
+        thermostat_entity_id=row["thermostat_entity_id"],
+        kind=row["kind"],
+        started_at=_dt_required(row["started_at"]),
+        planned_end_at=_dt_required(row["planned_end_at"]),
+        fan_mode_on=row["fan_mode_on"],
+        fan_mode_before=row["fan_mode_before"],
+        cycle_id=row["cycle_id"],
+        direction=row["direction"],
+        ended_at=_dt(row["ended_at"]),
+        end_reason=row["end_reason"],
+        held_vents=[v for v in held if isinstance(v, str)],
+        fan_entity_id=row["fan_entity_id"],
+    )
+
+
+async def insert_fan_run(conn: aiosqlite.Connection, run: FanRun) -> None:
+    await conn.execute(
+        """INSERT INTO fan_runs(
+            id, thermostat_entity_id, kind, cycle_id, direction, started_at,
+            planned_end_at, ended_at, end_reason, fan_mode_before, fan_mode_on, held_vents,
+            fan_entity_id
+           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            run.id,
+            run.thermostat_entity_id,
+            run.kind,
+            run.cycle_id,
+            run.direction,
+            _dts(run.started_at),
+            _dts(run.planned_end_at),
+            _dts(run.ended_at),
+            run.end_reason,
+            run.fan_mode_before,
+            run.fan_mode_on,
+            json.dumps(run.held_vents),
+            run.fan_entity_id,
+        ),
+    )
+    await conn.commit()
+
+
+async def update_fan_run_held_vents(
+    conn: aiosqlite.Connection, run_id: str, held_vents: list[str]
+) -> None:
+    await conn.execute(
+        "UPDATE fan_runs SET held_vents=? WHERE id=?", (json.dumps(held_vents), run_id)
+    )
+    await conn.commit()
+
+
+async def close_fan_run(
+    conn: aiosqlite.Connection, run_id: str, ended_at: datetime, reason: str
+) -> None:
+    await conn.execute(
+        "UPDATE fan_runs SET ended_at=?, end_reason=? WHERE id=? AND ended_at IS NULL",
+        (_dts(ended_at), reason, run_id),
+    )
+    await conn.commit()
+
+
+async def get_open_fan_runs(conn: aiosqlite.Connection, thermostat_entity_id: str) -> list[FanRun]:
+    """Open runs for a thermostat, newest first. Normally zero or one."""
+    async with conn.execute(
+        "SELECT * FROM fan_runs WHERE thermostat_entity_id=? AND ended_at IS NULL "
+        "ORDER BY started_at DESC",
+        (thermostat_entity_id,),
+    ) as cur:
+        rows = await cur.fetchall()
+    return [_row_to_fan_run(r) for r in rows]
+
+
+async def get_latest_fan_run_end(
+    conn: aiosqlite.Connection, thermostat_entity_id: str
+) -> datetime | None:
+    """When this thermostat's most recent closed fan run ended, or None."""
+    async with conn.execute(
+        "SELECT MAX(ended_at) FROM fan_runs WHERE thermostat_entity_id=? AND ended_at IS NOT NULL",
+        (thermostat_entity_id,),
+    ) as cur:
+        row = await cur.fetchone()
+    # An aggregate always yields exactly one row; MAX() is NULL when empty.
+    return _dt(row[0]) if row is not None else None
+
+
+async def purge_fan_runs(conn: aiosqlite.Connection, older_than_days: int) -> int:
+    """Delete CLOSED fan runs that started more than N days ago. An open run
+    is never purged: it is the only record of what the fan was left doing."""
+    cutoff = (datetime.now(UTC).replace(tzinfo=None) - timedelta(days=older_than_days)).isoformat()
+    async with conn.execute(
+        "DELETE FROM fan_runs WHERE started_at < ? AND ended_at IS NOT NULL", (cutoff,)
     ) as cur:
         count = cur.rowcount or 0
     await conn.commit()

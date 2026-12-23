@@ -423,6 +423,46 @@ THERMOSTAT_CONTROLS: tuple[Control, ...] = (
         special="eco_suspend_toggle",
         icon="mdi:leaf-off",
     ),
+    # Fan purge / circulation durations (Issue #779). Comfort and air-quality
+    # choices, not equipment protection: exposed so an automation can change
+    # them with the season (purge after cooling off in a humid summer, say).
+    # 0 switches each one off.
+    Control(
+        key="fan_purge_heat_min",
+        entity="number",
+        name="Fan Purge After Heating",
+        kind=KIND_NUMBER,
+        field="fan_purge_heat_min",
+        min=0,
+        max=30,
+        step=1,
+        unit="min",
+        icon="mdi:fan-clock",
+    ),
+    Control(
+        key="fan_purge_cool_min",
+        entity="number",
+        name="Fan Purge After Cooling",
+        kind=KIND_NUMBER,
+        field="fan_purge_cool_min",
+        min=0,
+        max=30,
+        step=1,
+        unit="min",
+        icon="mdi:fan-clock",
+    ),
+    Control(
+        key="fan_circulation_min",
+        entity="number",
+        name="Fan Circulation Length",
+        kind=KIND_NUMBER,
+        field="fan_circulation_min",
+        min=0,
+        max=60,
+        step=1,
+        unit="min",
+        icon="mdi:fan",
+    ),
     # --- nullable --------------------------------------------------------
     Control(
         key="default_temp",
@@ -474,6 +514,19 @@ THERMOSTAT_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         "welcome_home_enabled",
         "welcome_home_lead_min",
         "welcome_home_hours",
+        # Fan purge / circulation (#779): the durations are exposed above; the
+        # rest are install-time preferences about the house and its
+        # thermostat (humidity limit and its sensor, idle interval, quiet
+        # hours, vacation opt-in, which fan mode or switch runs the blower),
+        # not automation targets.
+        "fan_purge_max_humidity",
+        "fan_humidity_entity_id",
+        "fan_entity_id",
+        "fan_circulation_idle_min",
+        "fan_circulation_quiet_start",
+        "fan_circulation_quiet_end",
+        "fan_circulation_in_vacation",
+        "fan_on_mode",
         # Identity / display label.
         "thermostat_entity_id",
         "name",

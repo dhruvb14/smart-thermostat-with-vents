@@ -34,6 +34,7 @@ from ..models import (
     ZoneStatus,
 )
 from ..units import to_f
+from .fan_controller import FanController
 from .room_manager import (
     ActiveRoom,
     OverflowCandidate,
@@ -409,6 +410,10 @@ class CycleEngine:
         # rooms never leak into the active-room paths.
         self._overflow_room_states: dict[str, RoomCycleState] = {}
 
+        # Fan purge after cycles + idle air circulation (Issue #779). Runs
+        # after every tick; inert while every fan setting is at its default.
+        self._fan = FanController(self)
+
     # ------------------------------------------------------------------
     # Public
     # ------------------------------------------------------------------
@@ -429,10 +434,35 @@ class CycleEngine:
         """
         return self._unavailable_since
 
+    @property
+    def fan(self) -> FanController:
+        """The zone's fan purge / circulation controller (Issue #779)."""
+        return self._fan
+
     async def tick(self, conn: aiosqlite.Connection) -> None:
         """Main entry point — called by scheduler every 60s or on state change."""
         async with self._lock:
+            # Observe BEFORE the tick too: a tick that ends the cycle would
+            # otherwise hide whether the HVAC was still heating/cooling.
+            self._fan.observe()
             await self._do_tick(conn)
+            # The fan step runs whichever path _do_tick returned from. It must
+            # never break a tick: the scheduler retries a failed tick, which
+            # would re-run _do_tick's side effects for a fan-only fault.
+            try:
+                await self._fan.step(conn)
+            except Exception:
+                log.exception("Fan purge/circulation step failed for %s", self.thermostat_entity_id)
+
+    async def end_fan_run(self, conn: aiosqlite.Connection, reason: str) -> None:
+        """End any fan run now and restore the fan (Issue #779).
+
+        The scheduler calls this before switching developer mode ON: dev mode
+        intercepts every HA write, so a real fan run must be undone while the
+        restore command can still reach the thermostat.
+        """
+        async with self._lock:
+            await self._fan.force_end(conn, reason)
 
     async def handle_presence(self, conn: aiosqlite.Connection, room: Room) -> None:
         """Called externally when a presence sensor fires for a room in this zone."""
@@ -451,6 +481,8 @@ class CycleEngine:
         async with self._lock:
             if self._state != CycleState.IDLE:
                 await self._abort_cycle(conn, reason=reason)
+            # A forced abort never purges, and any fan run ends with it.
+            await self._fan.force_end(conn, reason)
 
     def get_zone_status(self) -> ZoneStatus:
         """Return a snapshot of the current zone status (no DB call needed)."""
@@ -506,6 +538,7 @@ class CycleEngine:
             cycle_id=self.current_cycle_id,
             cycle_started_at=self._cycle_log.started_at if self._cycle_log else None,
             rooms=room_states,
+            fan_run=self._fan.status(),
         )
 
     # ------------------------------------------------------------------
@@ -1191,6 +1224,13 @@ class CycleEngine:
         outside_temp_f: float | None = None,
     ) -> None:
         tc = await db.get_thermostat_config(conn, self.thermostat_entity_id)
+
+        if self._state == CycleState.IDLE:
+            # Fan purge / circulation (Issue #779): a fan run ends BEFORE a
+            # cycle starts — fan mode restored, held vents re-opened — so the
+            # vent snapshot and idle-room closes below see the normal all-open
+            # idle zone.
+            await self._fan.on_cycle_start(conn)
 
         # Eco Mode (Issue #404): relax each active room's target here, at the
         # cycle boundary, before it becomes a setpoint or a RoomCycleState. When
@@ -2259,6 +2299,8 @@ class CycleEngine:
     async def _terminate_cycle(self, conn: aiosqlite.Connection, reason: str = "completed") -> None:
         log.info("All rooms at target for %s — terminating cycle", self.thermostat_entity_id)
         self._state = CycleState.TERMINATING
+        # Handed to the fan controller at the end, for a post-cycle purge (#779).
+        finished_log, finished_mode = self._cycle_log, self._cycle_mode
 
         # Capture end-of-cycle diagnostics before any state mutations or HA calls.
         thermo_temp_end, thermo_setpoint_end = self._read_thermo_temp_and_setpoint()
@@ -2394,6 +2436,13 @@ class CycleEngine:
                     self.thermostat_entity_id,
                     exc,
                 )
+        self._fan.note_cycle_finished(
+            finished_log,
+            finished_mode,
+            reason,
+            self._last_cycle_ended_at or datetime.now(UTC),
+            frozenset(v.entity_id for v in all_zone_vents),
+        )
 
     async def _abort_cycle(
         self,
@@ -2401,6 +2450,8 @@ class CycleEngine:
         reason: str,
     ) -> None:
         log.warning("Aborting cycle for %s — %s", self.thermostat_entity_id, reason)
+        # Handed to the fan controller at the end, for a post-cycle purge (#779).
+        finished_log, finished_mode = self._cycle_log, self._cycle_mode
         if self._logger and self._state != CycleState.IDLE:
             await self._logger.log(
                 "warning",
@@ -2539,6 +2590,13 @@ class CycleEngine:
         # Start the compressor off-time lockout clock (Issue #208). Both normal
         # termination and abort stop the HVAC, so both arm the lockout.
         self._last_cycle_ended_at = datetime.now(UTC)
+        self._fan.note_cycle_finished(
+            finished_log,
+            finished_mode,
+            reason,
+            self._last_cycle_ended_at or datetime.now(UTC),
+            frozenset(v.entity_id for v in all_vents),
+        )
 
     # ------------------------------------------------------------------
     # Presence (called externally, then tick is triggered)
@@ -3823,11 +3881,16 @@ class CycleEngine:
                             log.error("Reconcile: failed to re-assert mode+setpoint: %s", exc)
 
         else:
-            # IDLE — all zone vents should be open; load fresh from DB.
+            # IDLE — all zone vents should be open; load fresh from DB. The
+            # one exception is a vent a fan run is deliberately holding closed
+            # (Issue #779); the run re-opens it when it ends.
+            fan_held = self._fan.held_vent_ids()
             rooms = await db.get_rooms_for_thermostat(conn, self.thermostat_entity_id)
             for room in rooms:
                 vents = await db.get_room_vents(conn, room.id)
                 for vent in vents:
+                    if vent.entity_id in fan_held:
+                        continue
                     if not self._vent._is_open(vent):
                         await self._vent.open_room_vents([vent])
                         log.warning(
@@ -3981,6 +4044,11 @@ class CycleEngine:
         the caller (``Scheduler._sync_engines_locked``) carries a structural
         net as well.
         """
+        # Fan purge / circulation (Issue #779): seed the fan-idle clock from
+        # history and reload a run that was open when the add-on stopped. Never
+        # raises (this runs inside startup).
+        await self._fan.restore(conn)
+
         # Rehydrate the compressor off-time lockout clock (#432). Termination
         # and abort both persist ended_at, and an add-on restart takes seconds
         # — without this a reboot right after a cycle stopped allowed an
@@ -5503,6 +5571,7 @@ class CycleEngine:
                         "setpoint": status.setpoint,
                         "cycle_id": status.cycle_id,
                         "cycle_state": self._state.value,
+                        "fan_run": self._fan.status_dict(),
                     },
                 )
             except Exception as exc:

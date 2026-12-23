@@ -130,6 +130,18 @@ If you have one, tick the box. The slider greys out with the note *"Not enforced
 
 Thermostats registered before this safety shipped have `total_vents_count = null`. The engine treats them as the **transitional default** of 1 (the pre-#213 `min_open_vents` default) so they keep working through the upgrade window. A warning alert at the top of the **Dashboard** and **Thermostats** pages lists those thermostats and asks the user to either fill in the total or tick the bypass-damper box. The banner disappears as soon as both fields are valid.
 
+## Fan purge and circulation
+
+A [fan purge or circulation run](./fan-circulation.md) runs only the blower, never the burner or compressor, so it does not count against short-cycle protection and may run during the off-time lockout. It is still bounded by the rules on this page:
+
+- **Airflow floor.** A run holds a room's vents closed only while the zone stays at or above the floor. When a room at the edge of its comfort band cannot be held without breaking the floor, the run does not start, or ends.
+- **No opposite cycles.** Holding that room is what keeps a heating purge from pushing it past target + deadband and starting a cooling cycle, and the reverse.
+- **Max vent closed** ends a run whose held vent reaches it, and a thermostat that goes unavailable does not stretch a run past its planned length or that limit.
+- **A cycle always wins.** A cycle about to start ends the run first, so the cycle's vent logic starts from the normal all-open idle state.
+- **Never after a fault.** No purge follows a cycle timeout or an abort, and no run starts while the thermostat is off or unavailable, even when a fan switch runs the fan.
+- **The fan goes back.** A fan restore that Home Assistant rejects, or a fan switch that will not turn off, is retried every minute until it lands, because a fan stuck on wastes energy and, after cooling, puts moisture back in the house.
+- **Humidity fails closed for a picked sensor.** A cooling purge whose picked humidity sensor has no fresh reading is skipped rather than run blind.
+
 ## Related thermostat safety limits
 
 A few longer-standing limits on the [Thermostat settings](./thermostat-settings.md) page also protect equipment:

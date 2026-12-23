@@ -76,6 +76,7 @@ Jargon used below (one-line definitions; theory in `hvac-zoning-reference`):
 | `presence_holdover_state` | one active holdover per room | PK `room_id`, `last_detected_at`, `expires_at` |
 | `presence_suppression` | one active "clear presence" suppression per room (#439) — while a row exists, presence demand is ignored until every presence sensor for the room reads off | PK `room_id`, `cleared_at` |
 | `eco_suspensions` | one active Eco Suspend per thermostat (#500/#501) — Eco Mode disabled until `resume_at` | PK `thermostat_entity_id`, `resume_at` |
+| `fan_runs` | one fan purge or circulation run (#779); `ended_at` NULL = still running (at most one open row per thermostat) | `id`, `thermostat_entity_id`, `kind` (`purge`/`circulation`), `cycle_id` + `direction` (purge only), `started_at`, `planned_end_at`, `ended_at`, `end_reason`, `fan_mode_before`, `fan_mode_on`, `held_vents` (JSON list of vent entity ids held closed), `fan_entity_id` (the fan switch the run turned on, NULL when it set the thermostat's fan mode; migration 24 — then `fan_mode_on` is `on` and `fan_mode_before` the switch's state). Closed rows pruned with `metrics_retention_days` |
 | `mcp_tokens` | one issued MCP bearer token (#373 auth) | `id`, `label`, `token_hash`, `scope`, `created_at`, `last_used_at` |
 | `daily_thermostat_metrics` / `monthly_thermostat_metrics` | per-thermostat rollups (#85) | `date`/`month`, `heating_seconds`, `cooling_seconds`, `cycle_count`, `completed/timeout/aborted_count`, `avg_cycle_duration_seconds` |
 | `system_settings` | key/value flags | see `plenum-config-and-flags` Layer 3 for the key catalog |
@@ -161,6 +162,22 @@ SELECT thermostat_entity_id, welcome_home_enabled, welcome_home_lead_min, welcom
 FROM thermostat_configs;
 ```
 
+Fan runs (#779) — the open one per thermostat (should be at most one), then
+the last day's runs with how long each actually lasted:
+```sql
+SELECT thermostat_entity_id, kind, direction, started_at, planned_end_at,
+       fan_mode_before, fan_mode_on, fan_entity_id, held_vents
+FROM fan_runs WHERE ended_at IS NULL;
+
+SELECT thermostat_entity_id, kind, direction, started_at, end_reason,
+       ROUND((julianday(ended_at) - julianday(started_at)) * 1440, 1) AS minutes
+FROM fan_runs WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day')
+ORDER BY started_at DESC;
+```
+A restore the thermostat refused is retried every tick and logged as a
+`fan` error (the first failure, then every 60th retry); find them with
+`SELECT timestamp, level, message, details FROM event_log WHERE category = 'fan' ORDER BY id DESC LIMIT 50;`.
+
 Daily rollups (empty until the 00:05-local APScheduler job or a manual
 `POST /api/metrics/rollup/daily` has run):
 ```sql
@@ -177,6 +194,31 @@ SELECT * FROM daily_thermostat_metrics ORDER BY date DESC LIMIT 7;
 - Metrics bucket these with `_ROLLUP_REASON_BUCKETS` (`db.py:1407`):
   completed = exact `completed`; timeout = `timeout` OR `aborted: timeout%`;
   aborted = other `aborted:%`.
+
+### `fan_runs.end_reason` values (verified in `engine/fan_controller.py`, #779)
+
+- `completed` — ran its planned length; `completed while the thermostat was
+  unavailable` (or `completed while switch.x was unavailable` for a fan
+  switch run) when it ran out during an outage (restore deferred).
+- `cycle starting` — a cycle needed the zone; the run ends before the
+  cycle's vent logic runs.
+- `manual override` — the fan mode changed (or the fan switch went off)
+  under a confirmed run; Plenum does **not** restore over the person.
+- `not confirmed` — the thermostat never showed the on mode within
+  `CONFIRM_GRACE_SEC` (120 s); `fan not on after restart` — a run reloaded
+  from the DB found the fan already off.
+- Settings/state changes: `turned off in settings`, `fan mode setting
+  changed`, `fan switch setting changed` (a switch picked, changed or
+  cleared; the old switch is turned off), `thermostat turned off`, `system
+  disabled`, `vacation mode` (circulation only), `quiet hours` (circulation
+  only), and the humidity limit (`indoor humidity N% is at or above the L%
+  limit`, or `the humidity sensor … has no fresh reading`, cooling purge
+  only).
+- Comfort protection: `protection infeasible: …` (a room past its hard
+  limit cannot be held closed: no smart vents, or the airflow floor) and `vent <id> reached
+  max_vent_closed_min` (the closed-vent watchdog on held vents).
+- Forced: the `force_abort` reason (`system disabled`, `vacation mode`,
+  database restore, …) and `developer mode enabled`.
 
 ### `cycle_vent_events.action` values (verified emit sites in `cycle_engine.py`)
 
@@ -225,6 +267,7 @@ Categories actually emitted (verified by grepping every `.log(`/`emit(` call sit
 | `presence` | scheduler | presence activations / holdover expiries |
 | `dev` | ha_client | Dev-Mode simulated HA calls |
 | `reconcile` | cycle_engine | periodic reconciliation pass results |
+| `fan` | engine/fan_controller (#779) | fan purge/circulation start and end (with `kind`, `end_reason`, held vents), skipped purges and why, refused fan restores |
 
 The UI category list is `CATEGORIES` in `Logs.tsx` (`"all"` first, every
 category above included — `test_event_log_categories.py` pins the parity).
@@ -350,7 +393,9 @@ Types emitted (verified broadcast call sites, v0.35.0):
 
 - `zone_status` — per-engine snapshot from `cycle_engine._maybe_broadcast`
   (thermostat id, hvac_mode/action, current_temp, setpoint, cycle_id,
-  cycle_state); raw °F.
+  cycle_state, and `fan_run` — `{kind, direction, started_at, planned_end_at,
+  fan_mode, held_vents}` or `null`, #779); raw °F. `GET /api/status` carries
+  the same `fan_run` per engine.
 - `log_event` — every EventLogger row (§2).
 - `system_enabled_changed` / `dev_mode_changed` / `mcp_enabled_changed` /
   `mqtt_enabled_changed` (#519) / `theme_changed` (#458) — all broadcast from
@@ -437,3 +482,5 @@ Known limits (as of 2026-07, re-checked 2026-09 — still true): scripts' `--day
 differences vs the UI. `ws_watch.py` is plaintext-only. The mini WS server
 used for testing lived in a scratchpad and is not shipped; re-testing
 `ws_watch.py` against a live add-on is the stronger check.
+
+Fan runs (#779, added 2026-12-23 against v0.44.1): `fan_runs` DDL `grep -n -A 14 "CREATE TABLE IF NOT EXISTS fan_runs" smart_vent/backend/db.py`; end reasons `grep -n "_end(conn\|return \"" smart_vent/backend/engine/fan_controller.py`. The three fan queries above were run against a DB built by `db.init_db` with two inserted runs.

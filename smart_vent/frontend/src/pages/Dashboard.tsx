@@ -27,16 +27,24 @@ import EcoSuspendModal from "../components/EcoSuspendModal";
 import HoldModal from "../components/HoldModal";
 import { formatCountdown } from "../countdown";
 import Time from "../components/Time";
+import { fanRunSummary } from "../fan";
+
+// "3:15 PM" — a fan run lasts an hour at most, so the time alone is enough.
+const FAN_END_FORMAT: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 
 function modeColor(mode: string): string {
   if (mode === "cooling") return "blue";
   if (mode === "heating") return "orange";
+  // The blower running on its own: a fan purge or circulation run (#779), or
+  // the thermostat's own fan program.
+  if (mode === "fan") return "purple";
   return "gray";
 }
 
 function modeLabel(action: string, state: string): string {
   if (action === "cooling") return "Cooling";
   if (action === "heating") return "Heating";
+  if (action === "fan") return "Fan";
   if (state === "idle") return "Idle";
   if (state === "off") return "Off";
   return state;
@@ -287,6 +295,21 @@ function ZoneCard({
           </span>
         </Frozen>
       </div>
+      {/* A fan purge or circulation run (#779) starts and ends with the
+          engine, so the whole row drops out under CI. */}
+      <Frozen frozen={null}>
+        {zone.fan_run && (
+          <div className="stat-row" data-testid="fan-run">
+            <span className="stat-label">Fan</span>
+            <span className="stat-value" title={tz.tooltip(zone.fan_run.planned_end_at)}>
+              {fanRunSummary(
+                zone.fan_run,
+                tz.format(zone.fan_run.planned_end_at, "time", FAN_END_FORMAT)
+              )}
+            </span>
+          </div>
+        )}
+      </Frozen>
       <div className="stat-row">
         <span className="stat-label">Active rooms</span>
         <span className="stat-value">

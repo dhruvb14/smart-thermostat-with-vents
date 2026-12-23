@@ -78,6 +78,8 @@ beforeEach(() => {
     { entity_id: "climate.hallway", friendly_name: "Hallway", state: "" },
   ]);
   vi.mocked(api.updateThermostat).mockResolvedValue(baseConfig);
+  // Each card reads its entity's fan modes on mount (#779).
+  vi.mocked(api.getEntityStates).mockResolvedValue({});
 });
 
 // ---------------------------------------------------------------------------

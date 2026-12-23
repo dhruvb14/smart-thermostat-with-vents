@@ -10,6 +10,13 @@ import { notifyStateChanged } from "../stateEvents";
 
 vi.mock("../api");
 
+// Every thermostat card reads its entity's fan modes on mount (#779). File
+// level, so each describe's own beforeEach (vi.clearAllMocks keeps
+// implementations) still sees it.
+beforeEach(() => {
+  vi.mocked(api.getEntityStates).mockResolvedValue({});
+});
+
 const mockThermostats: api.ThermostatConfig[] = [
   {
     thermostat_entity_id: "climate.test",
@@ -1554,6 +1561,101 @@ describe("Thermostats Page — welcome home (#728)", () => {
     });
     save();
     expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(api.updateThermostat).not.toHaveBeenCalled();
+  });
+});
+
+describe("Thermostats Page — fan after cycles and circulation (#779)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getRooms).mockResolvedValue([]);
+    vi.mocked(api.getOutsideTempEntity).mockResolvedValue({
+      entity_id: null,
+      current_value: null,
+    });
+    vi.mocked(api.getSensorStaleness).mockResolvedValue({ stale_after_min: 30 });
+    vi.mocked(api.getThermostats).mockResolvedValue(mockThermostats);
+    vi.mocked(api.getHAEntities).mockResolvedValue([]);
+    vi.mocked(api.updateThermostat).mockResolvedValue({} as api.ThermostatConfig);
+    vi.mocked(api.getEntityStates).mockResolvedValue({
+      "climate.test": {
+        state: "heat",
+        numeric: null,
+        unit: "",
+        attributes: { fan_modes: ["on", "auto"], fan_mode: "auto" },
+      },
+    });
+  });
+
+  const input = (suffix: string) =>
+    document.getElementById(`thermo-climate.test-fan-${suffix}`) as HTMLInputElement;
+  const save = () =>
+    fireEvent.click(
+      within(screen.getByTestId("fan-settings-group").closest(".card") as HTMLElement).getByText(
+        "Save changes"
+      )
+    );
+
+  it("reads the card's own thermostat for its fan modes", async () => {
+    render(<Thermostats />);
+    await cardsSettled();
+    expect(api.getEntityStates).toHaveBeenCalledWith(["climate.test"]);
+    expect(screen.getByText("Fan — run after cycles and circulate air")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "auto" })).toBeInTheDocument();
+  });
+
+  it("saves the fan settings exactly as typed", async () => {
+    render(<Thermostats />);
+    await cardsSettled();
+    fireEvent.change(input("heat"), { target: { value: "5" } });
+    fireEvent.change(input("cool"), { target: { value: "3" } });
+    fireEvent.change(input("humidity"), { target: { value: "55" } });
+    fireEvent.change(input("circulation"), { target: { value: "10" } });
+    fireEvent.change(input("idle"), { target: { value: "45" } });
+    fireEvent.change(input("quiet-start"), { target: { value: "22:30" } });
+    fireEvent.change(input("quiet-end"), { target: { value: "06:00" } });
+    fireEvent.click(input("vacation"));
+    fireEvent.change(input("mode"), { target: { value: "on" } });
+    save();
+    await waitFor(() =>
+      expect(api.updateThermostat).toHaveBeenCalledWith(
+        "climate.test",
+        expect.objectContaining({
+          fan_purge_heat_min: 5,
+          fan_purge_cool_min: 3,
+          fan_purge_max_humidity: 55,
+          fan_circulation_min: 10,
+          fan_circulation_idle_min: 45,
+          fan_circulation_quiet_start: "22:30",
+          fan_circulation_quiet_end: "06:00",
+          fan_circulation_in_vacation: true,
+          fan_on_mode: "on",
+        })
+      )
+    );
+  });
+
+  it.each([
+    ["heat", "45", "Fan run after heating must be a whole number of minutes from 0 to 30"],
+    ["circulation", "2.5", "Circulation must be a whole number of minutes from 0 to 60"],
+  ])("refuses %s = %j before saving", async (suffix, value, message) => {
+    render(<Thermostats />);
+    await cardsSettled();
+    fireEvent.change(input(suffix), { target: { value } });
+    save();
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(api.updateThermostat).not.toHaveBeenCalled();
+  });
+
+  it("refuses half-set quiet hours before saving", async () => {
+    render(<Thermostats />);
+    await cardsSettled();
+    fireEvent.change(input("circulation"), { target: { value: "10" } });
+    fireEvent.change(input("quiet-start"), { target: { value: "22:00" } });
+    save();
+    expect(
+      await screen.findByText("Set both ends of the circulation quiet hours, or clear both")
+    ).toBeInTheDocument();
     expect(api.updateThermostat).not.toHaveBeenCalled();
   });
 });

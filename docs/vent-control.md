@@ -19,6 +19,12 @@ In the UI, the vent row has a **Test** button that lets you trial a method befor
 
 Plenum judges whether a vent is passing air using the attribute that matches its own configured `control_method` — it does not check both position attributes on every vent. A `set_tilt_position` vent is read from `current_tilt_position`; a `set_position` vent is read from `current_position`; `open_close` and `toggle` vents have no position attribute to read and fall back to HA's plain cover `state` (`open`/`closed`). If the matching attribute is present but the value can't be read, or the control method doesn't use one, Plenum also falls back to `state`. That's why `set_tilt_position` is the right choice for Flair — the integration reports tilt, not position, and picking the wrong method means Plenum is reading an attribute the vent never updates.
 
+## Vents between cycles
+
+While no cycle runs, every vent in the zone is open, so the air handler always has a full duct path. With a **reconciliation interval** set, the idle pass re-opens any vent it finds closed and logs it under `reconcile`.
+
+The one exception is a [fan run](./fan-circulation.md#comfort-protection). A fan purge or circulation run may hold a room's vents closed so the moving air does not push that room past its target. The idle pass leaves those vents alone, and the run re-opens them when it ends. A hold never drops the zone below the [airflow floor](./safety.md#airflow-floor--dead-head-protection), and **Max vent closed** bounds it.
+
 ## What happens on failure
 
 If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room.

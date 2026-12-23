@@ -34,6 +34,7 @@ from ..models import (
     RoomSensor,
     RoomVent,
     Schedule,
+    ThermostatConfig,
 )
 from ..mqtt.naming import sanitize as _sanitize_name
 from ..scheduler import VACATION_START_LOCKED, VacationConflict
@@ -371,6 +372,147 @@ def _validate_welcome_home(field: str, val: object) -> tuple[web.Response | None
     if not (lo <= val <= hi):
         return error(f"{field} must be between {lo:g} and {hi:g}"), None
     return None, int(val) if integer else float(val)
+
+
+# Fan purge after cycles + idle air circulation (Issue #779). None of these is
+# a temperature, so nothing here goes through the unit boundary. Integer
+# fields: field → (min, max), whole numbers only.
+_FAN_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "fan_purge_heat_min": (0, 30),
+    "fan_purge_cool_min": (0, 30),
+    "fan_purge_max_humidity": (1, 100),
+    "fan_circulation_min": (0, 60),
+    "fan_circulation_idle_min": (10, 720),
+}
+_FAN_QUIET_FIELDS = ("fan_circulation_quiet_start", "fan_circulation_quiet_end")
+_FAN_FIELDS = frozenset(
+    {*_FAN_INT_BOUNDS, *_FAN_QUIET_FIELDS, "fan_circulation_in_vacation", "fan_on_mode"}
+)
+# null is a real value for these: no humidity limit, no quiet hours, auto-detect.
+_FAN_NULLABLE = frozenset({"fan_purge_max_humidity", *_FAN_QUIET_FIELDS, "fan_on_mode"})
+FAN_ON_MODE_MAX_LEN = 64
+
+
+def _valid_hhmm(val: object) -> bool:
+    """Exactly ``HH:MM`` on a 24-hour clock (the house-local wall clock)."""
+    if not isinstance(val, str) or len(val) != 5 or val[2] != ":":
+        return False
+    try:
+        time.fromisoformat(val)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_fan_field(field: str, val: object) -> tuple[web.Response | None, object]:
+    """Validate one fan purge / circulation field; returns ``(error, value)``."""
+    if val is None:
+        if field in _FAN_NULLABLE:
+            return None, None
+        return error(f"{field} cannot be null"), None
+    if field == "fan_circulation_in_vacation":
+        if not isinstance(val, bool):
+            return error("fan_circulation_in_vacation must be true or false"), None
+        return None, val
+    if field in _FAN_QUIET_FIELDS:
+        if not _valid_hhmm(val):
+            return error(f"{field} must be a time written as HH:MM"), None
+        return None, val
+    if field == "fan_on_mode":
+        if not isinstance(val, str) or len(val) > FAN_ON_MODE_MAX_LEN:
+            return error(
+                f"fan_on_mode must be text of at most {FAN_ON_MODE_MAX_LEN} characters"
+            ), None
+        return None, val.strip() or None
+    lo, hi = _FAN_INT_BOUNDS[field]
+    # A whole float (MQTT and some JSON clients send 5.0) is accepted; NaN and
+    # infinity are not whole. An int is never passed through float(), which
+    # would overflow on a huge value and turn a 400 into a 500.
+    if (
+        isinstance(val, bool)
+        or not isinstance(val, (int, float))
+        or (isinstance(val, float) and not val.is_integer())
+    ):
+        return error(f"{field} must be a whole number"), None
+    if not lo <= val <= hi:
+        return error(f"{field} must be between {lo} and {hi}"), None
+    return None, int(val)
+
+
+# Longest entity id the fan switch and humidity sensor settings accept.
+FAN_ENTITY_ID_MAX_LEN = 255
+# Entities a fan run may switch on and off instead of the thermostat's fan
+# mode (Issue #779): each has turn_on / turn_off and an on / off state.
+FAN_SWITCH_DOMAINS = ("switch", "fan", "input_boolean")
+
+
+def _validate_fan_switch(
+    ha: Any, val: object, current: str | None
+) -> tuple[web.Response | None, str | None]:
+    """Validate ``fan_entity_id`` (Issue #779); returns ``(error, value)``.
+
+    null or blank means "use the thermostat's fan mode". Otherwise the entity
+    must be a ``switch``, ``fan`` or ``input_boolean`` that Home Assistant
+    knows. As for the humidity sensor, an unchanged value is not looked up, so
+    a switch that is offline when the form is saved cannot block another edit.
+    """
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None, None
+    if not isinstance(val, str) or len(val) > FAN_ENTITY_ID_MAX_LEN:
+        return error("fan_entity_id must be an entity id or null"), None
+    entity_id = val.strip()
+    if entity_id == current:
+        return None, entity_id
+    if entity_id.split(".", 1)[0] not in FAN_SWITCH_DOMAINS:
+        return error("fan_entity_id must be a switch.*, fan.* or input_boolean.* entity"), None
+    if ha.get_state(entity_id) is None:
+        return error(f"Entity {entity_id!r} not found in Home Assistant"), None
+    return None, entity_id
+
+
+def _validate_fan_humidity_entity(
+    ha: Any, val: object, current: str | None
+) -> tuple[web.Response | None, str | None]:
+    """Validate ``fan_humidity_entity_id`` (Issue #779); returns ``(error, value)``.
+
+    null or blank means "use the thermostat's own reading". Otherwise the
+    entity must be a ``sensor.*`` whose ``device_class`` is ``humidity``: a
+    battery or CPU-load sensor also reports ``%``, so the unit alone would
+    let one through as indoor humidity. An unchanged value is accepted
+    without looking at Home Assistant, so a humidity sensor that is offline
+    when the form is saved cannot block an unrelated change to the thermostat.
+    """
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None, None
+    if not isinstance(val, str) or len(val) > FAN_ENTITY_ID_MAX_LEN:
+        return error("fan_humidity_entity_id must be a sensor entity id or null"), None
+    entity_id = val.strip()
+    if entity_id == current:
+        return None, entity_id
+    if not entity_id.startswith("sensor."):
+        return error("fan_humidity_entity_id must be a sensor.* entity"), None
+    state = ha.get_state(entity_id)
+    if state is None:
+        return error(f"Entity {entity_id!r} not found in Home Assistant"), None
+    device_class = (state.get("attributes") or {}).get("device_class")
+    if device_class != "humidity":
+        measures = (
+            f"its device class is {device_class!r}" if device_class else "it has no device class"
+        )
+        return error(f"{entity_id} is not a humidity sensor ({measures})"), None
+    return None, entity_id
+
+
+def _fan_quiet_hours_error(tc: ThermostatConfig) -> web.Response | None:
+    """Quiet hours need both ends, and the two must differ (Issue #779)."""
+    start, end = tc.fan_circulation_quiet_start, tc.fan_circulation_quiet_end
+    if (start is None) != (end is None):
+        return error(
+            "Set both fan_circulation_quiet_start and fan_circulation_quiet_end, or neither"
+        )
+    if start is not None and start == end:
+        return error("fan_circulation_quiet_start and fan_circulation_quiet_end must differ")
+    return None
 
 
 def _validate_ambient_suppression(
@@ -1750,6 +1892,17 @@ async def create_thermostat(request: web.Request) -> web.Response:
         "welcome_home_enabled",
         "welcome_home_lead_min",
         "welcome_home_hours",
+        "fan_purge_heat_min",
+        "fan_purge_cool_min",
+        "fan_purge_max_humidity",
+        "fan_circulation_min",
+        "fan_circulation_idle_min",
+        "fan_circulation_quiet_start",
+        "fan_circulation_quiet_end",
+        "fan_circulation_in_vacation",
+        "fan_on_mode",
+        "fan_entity_id",
+        "fan_humidity_entity_id",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -1841,6 +1994,28 @@ async def create_thermostat(request: web.Request) -> web.Response:
                 if err is not None:
                     return err
                 setattr(tc, field, welcome_val)
+            elif field == "fan_entity_id":
+                # A switch that runs the fan instead of a fan mode (Issue #779).
+                err, switch_id = _validate_fan_switch(
+                    request.app["ha"], body[field], tc.fan_entity_id
+                )
+                if err is not None:
+                    return err
+                tc.fan_entity_id = switch_id
+            elif field == "fan_humidity_entity_id":
+                # The cooling purge's humidity source (Issue #779).
+                err, sensor_id = _validate_fan_humidity_entity(
+                    request.app["ha"], body[field], tc.fan_humidity_entity_id
+                )
+                if err is not None:
+                    return err
+                tc.fan_humidity_entity_id = sensor_id
+            elif field in _FAN_FIELDS:
+                # Fan purge after cycles + idle circulation (Issue #779).
+                err, fan_val = _validate_fan_field(field, body[field])
+                if err is not None:
+                    return err
+                setattr(tc, field, fan_val)
             elif field in _ECO_FIELD_SPECS:
                 # Eco Mode numeric config (Issue #404). Non-null on the
                 # thermostat; converted + range-checked after the unit boundary.
@@ -1859,6 +2034,9 @@ async def create_thermostat(request: web.Request) -> web.Response:
                 setattr(tc, field, body[field])
             else:
                 setattr(tc, field, body[field])
+    quiet_err = _fan_quiet_hours_error(tc)
+    if quiet_err is not None:
+        return quiet_err
     await db.upsert_thermostat_config(conn, tc)
     await refresh(request)
     await emit(
@@ -1925,6 +2103,17 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
         "welcome_home_enabled",
         "welcome_home_lead_min",
         "welcome_home_hours",
+        "fan_purge_heat_min",
+        "fan_purge_cool_min",
+        "fan_purge_max_humidity",
+        "fan_circulation_min",
+        "fan_circulation_idle_min",
+        "fan_circulation_quiet_start",
+        "fan_circulation_quiet_end",
+        "fan_circulation_in_vacation",
+        "fan_on_mode",
+        "fan_entity_id",
+        "fan_humidity_entity_id",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2010,6 +2199,28 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
                 if err is not None:
                     return err
                 setattr(tc, field, welcome_val)
+            elif field == "fan_entity_id":
+                # A switch that runs the fan instead of a fan mode (Issue #779).
+                err, switch_id = _validate_fan_switch(
+                    request.app["ha"], body[field], tc.fan_entity_id
+                )
+                if err is not None:
+                    return err
+                tc.fan_entity_id = switch_id
+            elif field == "fan_humidity_entity_id":
+                # The cooling purge's humidity source (Issue #779).
+                err, sensor_id = _validate_fan_humidity_entity(
+                    request.app["ha"], body[field], tc.fan_humidity_entity_id
+                )
+                if err is not None:
+                    return err
+                tc.fan_humidity_entity_id = sensor_id
+            elif field in _FAN_FIELDS:
+                # Fan purge after cycles + idle circulation (Issue #779).
+                err, fan_val = _validate_fan_field(field, body[field])
+                if err is not None:
+                    return err
+                setattr(tc, field, fan_val)
             elif field in _ECO_FIELD_SPECS:
                 # Eco Mode numeric config (Issue #404). Non-null on the
                 # thermostat; converted + range-checked after the unit boundary.
@@ -2028,6 +2239,9 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
                 setattr(tc, field, body[field])
             else:
                 setattr(tc, field, body[field])
+    quiet_err = _fan_quiet_hours_error(tc)
+    if quiet_err is not None:
+        return quiet_err
     await db.upsert_thermostat_config(conn, tc)
     await emit(
         request,
@@ -2290,6 +2504,11 @@ async def ha_states(request: web.Request) -> web.Response:
             "schema": {"type": "string"},
             "description": "Exclude entities whose icon matches (e.g. 'mdi:door-open').",
         },
+        {
+            "name": "device_class",
+            "schema": {"type": "string"},
+            "description": "Only entities whose device_class attribute matches (e.g. 'humidity').",
+        },
     ]
 )
 @response_schema(schemas.HAEntitySchema(many=True))
@@ -2298,6 +2517,7 @@ async def ha_entities(request: web.Request) -> web.Response:
     domain = request.rel_url.query.get("domain")
     has_attribute = request.rel_url.query.get("has_attribute")  # e.g. "hvac_action"
     exclude_icon = request.rel_url.query.get("exclude_icon")  # e.g. "mdi:door-open"
+    device_class = request.rel_url.query.get("device_class")  # e.g. "humidity"
     ha = request.app["ha"]
     if domain:
         # Accept comma-separated domains (e.g. "sensor,weather") so the
@@ -2319,6 +2539,12 @@ async def ha_entities(request: web.Request) -> web.Response:
     # Optional icon exclusion filter
     if exclude_icon:
         entities = [e for e in entities if e.get("attributes", {}).get("icon") != exclude_icon]
+    # Optional device-class filter: the fan's humidity-sensor picker (#779)
+    # lists humidity sensors only, not every sensor that reports a %.
+    if device_class:
+        entities = [
+            e for e in entities if e.get("attributes", {}).get("device_class") == device_class
+        ]
     result = [
         {
             "entity_id": e["entity_id"],

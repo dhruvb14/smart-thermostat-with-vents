@@ -28,6 +28,21 @@ describe("EntityPicker", () => {
     expect(screen.getByPlaceholderText("Search sensor / weather entities…")).toBeInTheDocument();
   });
 
+  it("asks once for an array of domains, however often the parent re-renders", async () => {
+    const view = render(<EntityPicker domain={["switch", "fan"]} onSelect={vi.fn()} />);
+    await waitFor(() => expect(api.getHAEntities).toHaveBeenCalledTimes(1));
+    expect(api.getHAEntities).toHaveBeenCalledWith("switch,fan", {
+      hasAttribute: undefined,
+      excludeIcon: undefined,
+      deviceClass: undefined,
+    });
+    view.rerender(<EntityPicker domain={["switch", "fan"]} onSelect={vi.fn()} />);
+    await waitFor(() => expect(screen.getByRole("textbox")).toBeInTheDocument());
+    expect(api.getHAEntities).toHaveBeenCalledTimes(1);
+    view.rerender(<EntityPicker domain={["switch"]} onSelect={vi.fn()} />);
+    await waitFor(() => expect(api.getHAEntities).toHaveBeenCalledTimes(2));
+  });
+
   it("prefers an explicit placeholder", () => {
     render(<EntityPicker domain="sensor" placeholder="Pick one…" onSelect={vi.fn()} />);
     expect(screen.getByPlaceholderText("Pick one…")).toBeInTheDocument();

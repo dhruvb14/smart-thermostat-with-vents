@@ -56,6 +56,27 @@ entity's setpoint so the thermostat calls for heat/cool exactly when Plenum's
 per-room logic wants conditioning, then restoring the setpoint to ambient so
 the HVAC shuts off naturally (`docs/cycle-engine.md`).
 
+**The blower runs on its own, too.** The thermostat's *fan* output (the `G`
+wire) starts the air handler with no call for heat or cool. Two facts follow
+that Plenum's fan purge and air circulation (#779, `docs/fan-circulation.md`)
+are built on:
+
+- **A furnace already purges.** Its control board keeps the blower on for
+  roughly 60–180 s after the burner stops (the *blower off-delay*), to cool
+  the heat exchanger. A software purge comes on top of that, so useful
+  values are minutes, not tens of minutes.
+- **After cooling, the coil is cold and wet.** Blowing across it recovers a
+  little cooling, but it also re-evaporates the condensate back into the
+  house (*coil re-evaporation*), undoing part of the dehumidification the
+  cycle just did. That is why Plenum's cooling purge defaults shorter than
+  the heating one and stops at a humidity limit.
+- **Circulation mixes, it does not condition.** With burner and compressor
+  off, supply air is roughly the average of the return air, so every room
+  drifts toward the zone's average temperature, whatever its target. A room
+  that is already past its target on the far side of that average is pushed
+  further away; this is the overcool/overheat risk Plenum's held vents
+  manage.
+
 **Why heat pumps are excluded** (`docs/safety.md`, top note): a heat pump uses
 the compressor for *both* directions — heating is the refrigeration cycle run
 in reverse — so every safety assumption here would need a heating-side twin
@@ -308,7 +329,8 @@ Classic confusion — these are NOT interchangeable:
 | Field | Where | Meaning | Example values |
 |---|---|---|---|
 | **`state`** = **`hvac_mode`** | entity state | What the thermostat is *allowed/configured* to do | `heat`, `cool`, `heat_cool`, `off` |
-| **`hvac_action`** | attribute | What the equipment is doing *right now* | `heating`, `cooling`, `idle`, `off` |
+| **`hvac_action`** | attribute | What the equipment is doing *right now* | `heating`, `cooling`, `idle`, `off`, `fan` (blower only) |
+| **`fan_mode`** / `fan_modes` | attributes | The blower's current mode / the modes this entity accepts (present only when `supported_features` includes FAN_MODE) | `auto`, `on` (ecobee via HomeKit) |
 | **`temperature`** / `current_temperature` | attributes | commanded setpoint / ambient reading | numbers in **HA's system unit** |
 
 A thermostat in mode `heat` with action `idle` is ON but satisfied. In mode
@@ -320,6 +342,31 @@ modes (`heat`/`cool`) — mapping `heat_cool` to "heating" was a real bug that
 made `_is_at_target` compare in the wrong direction during a cooling cycle's
 idle phase. #38 is the cautionary tale of mode inference gone wrong (skipped
 unavailable sensors, no ambient cross-check, stale restored mode).
+
+Fan control (#779): by default Plenum writes the blower with
+`climate.set_fan_mode` (`ha_client.set_thermostat_fan_mode`) — an ecobee
+paired through HomeKit Controller has no `fan.*` entity. The mode that forces
+the blower on is auto-detected as `on` from `fan_modes` unless `fan_on_mode`
+names another. A thermostat that reports no `fan_modes` (or a blower run by
+something else, such as a relay on the fan wire) uses `fan_entity_id`
+instead: a `switch.*` / `fan.*` / `input_boolean.*` that a run turns on with
+its own domain's `turn_on`, then `turn_off` (`ha_client.set_switch`). While
+only the blower runs, HomeKit reports `hvac_action: fan` with the entity
+`state` still `heat`/`cool`, so the mode-inference precedence above is
+unaffected; the fan controller counts any `hvac_action` other than
+`idle`/`off`, the fan already in its on mode, and the fan switch reading
+`on`, as fan activity. Thermostat-side fan programs: ecobee **Fan Min On
+Time** shows as `fan_min_on_time` in HA's native ecobee integration (not
+over HomeKit), and its runs report `hvac_action: fan` either way, so they
+delay Plenum's circulation rather than stack minute for minute; **Heat/Cool
+Dissipation Time** (ecobee's own purge) is invisible in HA and does stack
+with Plenum's purge.
+
+Humidity for the cooling purge's limit comes from `fan_humidity_entity_id`
+(a `sensor.*` with `device_class: humidity`; `%` alone is not enough, a
+battery reports `%` too) or the thermostat's `current_humidity`. Room
+sensors are temperature-only in Plenum; ecobee room sensors report no
+humidity at all.
 
 Unit trap: `climate` temperature attributes report in **HA's configured system
 unit** (`HAClient.ha_temp_unit`, derived from `/api/config`'s `unit_system.temperature`),
@@ -397,8 +444,11 @@ blank screen from a base-path mismatch); direct port 8099 and the MCP port
 |---|---|
 | **Air handler** | The blower unit that pushes air through the ducts (and across the AC coil). |
 | **Airflow floor** | Minimum fraction of registers kept open; the anti-dead-head guard (#213). |
+| **Blower off-delay** | The furnace board's own 60–180 s of blower after the burner stops; Plenum's fan purge comes on top of it. |
 | **Bypass damper** | Mechanical duct valve that relieves static pressure; if present, the airflow floor is not enforced. |
 | **Call for heat / cool** | The thermostat's demand signal that turns equipment on. |
+| **Circulation (air)** | Running the blower with no heating or cooling to mix rooms toward the zone average; Plenum's idle-gap rule (#779). |
+| **Coil re-evaporation** | Condensate on a just-stopped cooling coil blown back into the house as vapor by a post-cycle fan run. |
 | **Coil icing** | Evaporator freezing over from low airflow or low ambient; blocks airflow further. |
 | **Compressor** | The AC's refrigerant pump; the expensive component all short-cycle/lockout guards protect. |
 | **Contactor** | Heavy-duty relay switching the compressor; worn by start count. |
@@ -407,6 +457,7 @@ blank screen from a base-path mismatch); direct port 8099 and the MCP port
 | **Dead-heading** | Running the blower against a (nearly) closed duct system. |
 | **Delta** | A temperature *difference*; converts °F↔°C without the 32 offset. |
 | **Evaporator coil** | Indoor coil where refrigerant absorbs heat from the airstream. |
+| **Fan purge** | Running the blower for a few minutes after a heating or cooling cycle so the heat or cold left in the equipment and ducts reaches the rooms (#779). |
 | **Golden** | Committed reference screenshot the E2E visual-regression suite compares against (see plenum-ci-and-release). |
 | **Headroom** | How far a room can drift in the conditioning direction before it would call for the opposite cycle (overflow Tier 3 ranking). |
 | **Holdover** | Presence-activation timer that keeps a room active after the last motion event; persisted in DB. |
@@ -468,3 +519,4 @@ Volatile facts and re-verification (run from repo root):
 - Ports/ingress: `grep -n 'ingress\|8099\|9099' smart_vent/config.yaml`
 - Cover methods table: `sed -n 1,25p docs/vent-control.md`
 - Vent-read attribute logic: `grep -n -A 20 'def _is_open' smart_vent/backend/engine/vent_controller.py`
+- Fan control (#779, added 2026-12-23): `grep -n "set_fan_mode" smart_vent/backend/ha_client.py`; on-mode detection `grep -n -A 12 'def resolve_on_mode' smart_vent/backend/engine/fan_controller.py`. The ecobee/HomeKit `fan_modes: ["on", "auto"]` and `hvac_action: fan` facts were read from a live install, not from code.

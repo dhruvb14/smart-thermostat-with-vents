@@ -20,6 +20,8 @@ import EcoSuspendModal from "../components/EcoSuspendModal";
 import AirflowConfigBanner from "../components/AirflowConfigBanner";
 import OutsideTempPicker from "../components/OutsideTempPicker";
 import { EcoWorkedExample } from "../components/EcoMode";
+import FanSettings from "../components/FanSettings";
+import { fanError } from "../fan";
 import { ECO_NUMERIC_FIELDS } from "../eco";
 import { useTimeZone, useUnit } from "../contexts";
 import { onStateChanged } from "../stateEvents";
@@ -467,6 +469,11 @@ function ThermostatCard({
     const welcomeError = welcomeHomeError(form);
     if (welcomeError) {
       setError(welcomeError);
+      return;
+    }
+    const fanSettingsError = fanError(form);
+    if (fanSettingsError) {
+      setError(fanSettingsError);
       return;
     }
     // Eco Mode (Issue #404) is outdoor-temperature-driven — block enabling it
@@ -1228,6 +1235,17 @@ function ThermostatCard({
           are skipped. Ending vacation early fires it straight away.
         </div>
       </div>
+
+      {/* Fan after cycles and idle air circulation (Issue #779). Not a
+          temperature anywhere, so the values are sent exactly as typed. */}
+      <hr className="divider" />
+      <div
+        className="text-sm"
+        style={{ fontWeight: 600, color: "var(--gray-700)", marginBottom: ".5rem" }}
+      >
+        Fan — run after cycles and circulate air
+      </div>
+      <FanSettings entityId={config.thermostat_entity_id} form={form} setForm={setForm} />
 
       <div style={{ marginTop: "1.25rem", display: "flex", alignItems: "center", gap: ".75rem" }}>
         <button className="btn btn-primary" onClick={save} disabled={saving}>

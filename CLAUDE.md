@@ -52,7 +52,8 @@ smart_vent/
 ├── backend/          # Python 3.12, aiohttp, asyncio
 │   ├── api/routes.py # All REST endpoints (~3700 lines)
 │   ├── scheduler.py  # Orchestrator: unit detection, DB init, APScheduler jobs
-│   ├── engine/       # cycle_engine.py, room_manager.py, vent_controller.py
+│   ├── engine/       # cycle_engine.py, room_manager.py, vent_controller.py,
+│   │                 # fan_controller.py (fan purge + air circulation, #779)
 │   ├── auth.py       # Session auth + `require_auth` gate (#373)
 │   ├── oidc.py       # OIDC single sign-on (#464)
 │   ├── mqtt/         # MQTT bridge + HA MQTT Discovery: registry.py, naming.py, …

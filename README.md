@@ -27,7 +27,7 @@ Because Plenum only speaks to `cover.*` and `climate.*` entities, **it's not Fla
 
 https://github.com/user-attachments/assets/6ce1e29f-7fc1-4fe4-9b44-f60e4526605d
 
-A Home Assistant add-on that provides HVAC zoning control for your home. Plenum drives HA cover entities (smart vents like Flair, or any other `cover.*` integration) and climate thermostats using temperature data from your native HA sensors, with per-room scheduling, presence-based activation, temporary temperature holds, vacation mode that can be scheduled ahead and warms or cools the house back up before you return, and a full web UI accessible via HA Ingress. Access through the Home Assistant sidebar is always trusted; if you publish the raw web-UI or MCP ports, they can require authentication (Home Assistant login for the UI, scoped bearer tokens for MCP) — see [`docs/auth.md`](docs/auth.md).
+A Home Assistant add-on that provides HVAC zoning control for your home. Plenum drives HA cover entities (smart vents like Flair, or any other `cover.*` integration) and climate thermostats using temperature data from your native HA sensors, with per-room scheduling, presence-based activation, temporary temperature holds, vacation mode that can be scheduled ahead and warms or cools the house back up before you return, optional fan runs after each cycle and to keep the air moving between cycles, and a full web UI accessible via HA Ingress. Access through the Home Assistant sidebar is always trusted; if you publish the raw web-UI or MCP ports, they can require authentication (Home Assistant login for the UI, scoped bearer tokens for MCP) — see [`docs/auth.md`](docs/auth.md).
 
 ## Screenshots
 
@@ -69,6 +69,7 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Rooms & zones](./docs/rooms-and-zones.md)
 - [Cycle engine](./docs/cycle-engine.md) — how a cycle runs, tick by tick
 - [Vent control methods](./docs/vent-control.md) — open/close, set_position, set_tilt_position, toggle
+- [Fan purge and air circulation](./docs/fan-circulation.md) — run the HVAC fan, through the thermostat or a switch, after a cycle and when the air has sat still
 - [Thermostat settings](./docs/thermostat-settings.md) — overshoot, deadband, safety limits
 - [Safety features](./docs/safety.md) — short-cycle protection, outdoor-temperature cooling lockout
 - [Schedules](./docs/schedules.md) — time blocks and overnight ranges
@@ -78,8 +79,10 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Eco Mode](./docs/eco-mode.md) — relax targets when it's extreme outside (outdoor-compensated setpoint drift)
 - [Overflow conditioning](./docs/overflow-conditioning.md) — the min-runtime-hold surplus-air tiering
 - [System modes](./docs/system-modes.md) — System On/Off and Dev Mode
+- [Vacation mode](./docs/vacation-mode.md) — pause the house for a trip, now or scheduled, with welcome home before you return
 - [Observability](./docs/observability.md) — dashboard, logs, WebSocket
 - [Metrics & analytics](./docs/metrics.md) — heating/cooling charts, outside-temp correlation, CSV export
+- [Time zones](./docs/time-zones.md) — every time is shown and entered in the house's zone
 - [Backup & restore](./docs/backup-restore.md)
 - [Authentication & trust model](./docs/auth.md) — ingress vs. direct-port trust, HA login, OIDC single sign-on, MCP token scopes
 - [MCP server](./docs/mcp.md) — Claude-callable tools
@@ -98,6 +101,8 @@ Each thermostat zone gets one HVAC cycle engine. When rooms in a zone become act
 4. Sets the thermostat setpoint past the most demanding room's target by the overshoot delta, so the HVAC keeps running after the easier rooms are satisfied.
 5. Monitors each room's average temperature — when a room hits its target (within the deadband) its vents close. If a served room drifts a full deadband past its target, it has live demand again and its vent reopens in the same cycle.
 6. Ends the cycle once every room is at target — the thermostat setpoint is parked at its own ambient reading nudged by the overshoot delta to the idle side of the cycle direction (cooling parks above ambient, heating below), so the HVAC shuts off and cannot self-restart on its own hysteresis before the engine sees real room demand and starts the next cycle.
+
+Between cycles, Plenum can also run the HVAC fan on its own: for a few minutes after a cycle, to move the heat or cold left in the ducts into the house, and after the fan has sat idle for a while, to keep the air moving. It runs the fan through the thermostat's fan mode, or through a switch you pick when Home Assistant cannot set the thermostat's fan. Both are off by default, and rooms the moving air would push past their target are held closed. See [`docs/fan-circulation.md`](./docs/fan-circulation.md).
 
 Multiple rooms sharing one thermostat are fully supported and are the primary use case.
 
@@ -308,6 +313,7 @@ The **System On/Off** toggle in the top-right of every page controls whether the
 | **Max vent closed** | Reopen a vent after this many minutes even if the room is still at target (safety valve for systems that need airflow). 0 = disabled |
 | **Min open vents** | Always keep at least this many vents open across the zone. 0 = allow all closed |
 | **Cycle timeout** | Abort a cycle that has been running longer than this many hours |
+| **Fan** | Run the fan for a few minutes after heating or cooling cycles, and circulate the air when the fan has sat idle. Off by default; see [`docs/fan-circulation.md`](./docs/fan-circulation.md) |
 
 ---
 
@@ -329,10 +335,11 @@ All configuration lives in a single SQLite file (`app.db` in the `DATA_DIR`). To
 
 The Dashboard shows one card per thermostat zone with:
 - Friendly thermostat name and HA entity ID
-- Current HVAC action (heating / cooling / idle / off)
+- Current HVAC action (heating / cooling / fan / idle / off)
 - Ambient temperature and active setpoint
 - Cycle state and per-room progress bar
 - Live vent states (open/closed) for all active rooms
+- While Plenum runs the fan after a cycle or to circulate the air, when the run ends and how many vents it holds closed
 
 It updates in real time via WebSocket.
 
@@ -342,7 +349,7 @@ It updates in real time via WebSocket.
 
 The **Logs** page shows one day at a time, in house time. A strip of days jumps between them, 14 at a time, and pages back as far as your log retention reaches; the day's header stays pinned while you scroll, and a Filters sheet narrows the list with a count beside each choice.
 
-**Events** — every significant event: vent opens/closes, cycle starts/ends, setpoint changes, presence detections, API mutations, system enable/disable. Search the message text and filter by level, category, thermostat and room. Look-alike rows a few seconds apart fold together. Click any entry to expand JSON details. Today's view updates live; Pause stops it.
+**Events** — every significant event: vent opens/closes, cycle starts/ends, setpoint changes, fan runs, presence detections, API mutations, system enable/disable. Search the message text and filter by level, category, thermostat and room. Look-alike rows a few seconds apart fold together. Click any entry to expand JSON details. Today's view updates live; Pause stops it.
 
 **Cycles** — one card per completed or running HVAC cycle on that day, with duration, mode, outcome, and a per-room breakdown when expanded. Filter by mode, outcome, thermostat and room.
 

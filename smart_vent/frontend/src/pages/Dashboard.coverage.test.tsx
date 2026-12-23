@@ -3,7 +3,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import Dashboard from "./Dashboard";
 import * as api from "../api";
-import { SystemContext, DevModeContext, UnitContext, buildUnitContext } from "../contexts";
+import {
+  SystemContext,
+  DevModeContext,
+  UnitContext,
+  TimeZoneContext,
+  buildTimeZoneContext,
+  buildUnitContext,
+} from "../contexts";
 import { ecoThermostatDefaults, ecoRoomDefaults, makeHold } from "../testFixtures";
 
 vi.mock("../api");
@@ -195,6 +202,68 @@ describe("Dashboard — uncovered branches", () => {
     // …and the one that has a reading still renders a formatted temperature.
     const studyRow = screen.getByText("Study").closest(".stat-row") as HTMLElement;
     expect(within(studyRow).getByText("68.0°F")).toBeInTheDocument();
+  });
+
+  it("shows a fan purge run and the purple Fan badge (#779)", async () => {
+    vi.mocked(api.getStatus).mockResolvedValue([
+      {
+        thermostat_entity_id: "climate.a",
+        hvac_mode: "heat",
+        hvac_action: "fan",
+        current_temp: 70,
+        setpoint: 66,
+        cycle_state: "idle",
+        cycle_id: null,
+        cycle_started_at: null,
+        rooms: [],
+        fan_run: {
+          kind: "purge",
+          direction: "heating",
+          started_at: "2026-12-23T15:00:00+00:00",
+          planned_end_at: "2026-12-23T15:05:00+00:00",
+          fan_mode: "on",
+          held_vents: ["cover.v1", "cover.v2"],
+        },
+      },
+      {
+        thermostat_entity_id: "climate.b",
+        hvac_mode: "heat",
+        hvac_action: "idle",
+        current_temp: 70,
+        setpoint: 66,
+        cycle_state: "idle",
+        cycle_id: null,
+        cycle_started_at: null,
+        rooms: [],
+        fan_run: null,
+      },
+    ]);
+    vi.mocked(api.getThermostats).mockResolvedValue([
+      thermostat("climate.a", "Upstairs"),
+      thermostat("climate.b", "Downstairs"),
+    ]);
+    render(
+      <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
+        <UnitContext.Provider value={buildUnitContext("F")}>
+          <SystemContext.Provider value={mockSystem}>
+            <DevModeContext.Provider value={mockDevMode}>
+              <Dashboard />
+            </DevModeContext.Provider>
+          </SystemContext.Provider>
+        </UnitContext.Provider>
+      </TimeZoneContext.Provider>
+    );
+    await screen.findByText("Upstairs");
+
+    const upstairs = cardFor("climate.a");
+    expect(within(upstairs).getByText("Fan", { selector: ".badge" }).className).toBe(
+      "badge badge-purple"
+    );
+    // 15:05 UTC is 10:05 AM in New York, the house zone.
+    const row = within(upstairs).getByTestId("fan-run");
+    expect(row).toHaveTextContent("Fan after heating until 10:05 AM · 2 vents held closed");
+    expect(within(row).getByTitle("EST")).toBeInTheDocument();
+    expect(within(cardFor("climate.b")).queryByTestId("fan-run")).not.toBeInTheDocument();
   });
 
   it("falls back to gray/Idle/Off/raw-state for zones the thermostat reports oddly", async () => {

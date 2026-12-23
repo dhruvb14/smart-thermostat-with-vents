@@ -213,6 +213,12 @@ describe("query-string construction", () => {
     );
   });
 
+  it("getHAEntities forwards the device_class filter", async () => {
+    ok([]);
+    await api.getHAEntities("sensor", { deviceClass: "humidity" });
+    expect(calledUrl()).toBe("/api/ha/entities?domain=sensor&device_class=humidity");
+  });
+
   it("getMetricsTimeseries forwards an end bound", async () => {
     ok({ series: [] });
     await api.getMetricsTimeseries("climate.test", "cycles", "day", {

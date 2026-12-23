@@ -1153,7 +1153,18 @@ const LEVEL_MARKS: Record<string, string> = { info: "●", warning: "▲", error
 // `EventLogger.log` call sites), plus the "all" pass-through. Kept in
 // lockstep with the backend by test_event_log_categories.py — a category
 // with no chip here is one a user cannot isolate (Issue #580).
-const CATEGORIES = ["all", "system", "api", "auth", "engine", "presence", "ha", "dev", "reconcile"];
+const CATEGORIES = [
+  "all",
+  "system",
+  "api",
+  "auth",
+  "engine",
+  "fan",
+  "presence",
+  "ha",
+  "dev",
+  "reconcile",
+];
 const ALL_LEVELS = ["info", "warning", "error"];
 const LEVEL_OPTIONS = ALL_LEVELS.map((v) => ({ value: v, label: v[0].toUpperCase() + v.slice(1) }));
 const CATEGORY_OPTIONS = CATEGORIES.filter((c) => c !== "all").map((c) => ({ value: c, label: c }));

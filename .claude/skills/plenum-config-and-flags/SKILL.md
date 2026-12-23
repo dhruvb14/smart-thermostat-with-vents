@@ -172,6 +172,16 @@ tick arithmetic.
 | `welcome_home_enabled` | `True` | bool | real bool only (400 otherwise) | production (#728); Thermostats → Welcome home checkbox; MQTT-excluded |
 | `welcome_home_lead_min` | 60 | minutes before vacation return | whole number 0–240 (`_WELCOME_HOME_BOUNDS`) | production (#728); input disabled while the toggle is off |
 | `welcome_home_hours` | 1.0 | hours of synthetic presence | 0.25–12 | production (#728); migration 22 added all three columns |
+| `fan_purge_heat_min` | 0 (off; recommended 2–5) | minutes of fan after a heating cycle | whole number 0–30 (`_FAN_INT_BOUNDS`; bools refused, whole floats like `5.0` accepted) | production (#779); Thermostats → **Fan**; MQTT-exposed number. Migration 23 added all nine `fan_*` columns; `docs/fan-circulation.md` |
+| `fan_purge_cool_min` | 0 (off; recommended 0–2) | minutes of fan after a cooling cycle | whole number 0–30 | production (#779); MQTT-exposed number |
+| `fan_purge_max_humidity` | 60 | % indoor humidity, nullable | whole number 1–100; `null` = no limit | production (#779); cooling purge only, fails open when there is nothing to read (start event says so); MQTT-excluded |
+| `fan_humidity_entity_id` | `None` (the thermostat's `current_humidity`) | entity id, nullable | `sensor.*` with `device_class: humidity`, known to HA, ≤ 255 chars (`FAN_ENTITY_ID_MAX_LEN`); blank → `None`; an unchanged value is not looked up (`_validate_fan_humidity_entity`) | production (#779); migration 24; a picked sensor with no reading within `sensor_stale_after_min` skips/ends the cooling purge (fails closed); Thermostats → **Read humidity from** (EntityPicker `deviceClass="humidity"`, `GET /api/ha/entities?device_class=`); MQTT-excluded |
+| `fan_circulation_min` | 0 (off) | minutes per circulation run | whole number 0–60 | production (#779); MQTT-exposed number |
+| `fan_circulation_idle_min` | 60 | minutes the fan must sit idle first | whole number 10–720 | production (#779); MQTT-excluded |
+| `fan_circulation_quiet_start` / `fan_circulation_quiet_end` | `None` | house-local `HH:MM`, nullable | exactly `HH:MM`; both or neither, and they must differ (`_fan_quiet_hours_error`, checked on the merged config after every field) | production (#779); overnight windows allowed; MQTT-excluded |
+| `fan_circulation_in_vacation` | `False` | bool | real bool only | production (#779); MQTT-excluded |
+| `fan_on_mode` | `None` (auto-detect `on`) | a `fan_modes` entry, nullable | text ≤ 64 chars (`FAN_ON_MODE_MAX_LEN`), stripped; blank → `None` | production (#779); a mode the entity does not report makes every run wait; ignored while `fan_entity_id` is set; MQTT-excluded |
+| `fan_entity_id` | `None` (the thermostat's fan mode) | entity id, nullable | `switch.*` / `fan.*` / `input_boolean.*` (`FAN_SWITCH_DOMAINS`) known to HA, ≤ 255 chars; blank → `None`; an unchanged value is not looked up (`_validate_fan_switch`) | production (#779); migration 24 (also `fan_runs.fan_entity_id`); a run calls `turn_on` / `turn_off` on it (`ha_client.set_switch`) instead of `climate.set_fan_mode`; changing it ends an open run (`fan switch setting changed`); Thermostats → **Or a switch that runs the fan**; MQTT-excluded |
 | `min_cycle_runtime_min` | 0 (off; recommended 10) | minutes | ≥ 0 | production, short-cycle protection (#208) |
 | `min_cycle_offtime_min` | 0 (off; recommended 5) | minutes | ≥ 0 | production (#208) |
 | `cooling_lockout_below_f` | `None` (off) | °F absolute, nullable | converted via `_to_f`; needs the outside sensor (Layer 3) | production (#209) |
@@ -186,6 +196,10 @@ tick arithmetic.
 | `eco_heating_max_drift` | 4.0 | °F **delta** | 0–20 °F post-conversion | production (#404) |
 | `eco_hysteresis_band` | 2.0 | °F **delta** | 0–10 °F post-conversion | production (#404) |
 | `eco_suspend_until` | `None` | ISO-8601 UTC string, nullable | — | production (#500); **read-only** on `POST`/`PUT /api/thermostats/…` — lives in its own `eco_suspensions` table, not a `thermostat_configs` column, so a stale form save can never clobber it. Written only via `POST`/`DELETE /api/thermostats/{entity_id}/eco-suspend` |
+
+None of the `fan_*` fields is a temperature, so `TEMPERATURE_FIELDS` is untouched
+by them. Fan runs themselves live in their own `fan_runs` table (not
+`system_settings`), pruned with `metrics_retention_days`.
 
 Existing thermostats registered before Eco Mode shipped were back-filled with
 round-in-the-active-unit Eco defaults by the `migration_eco_defaults_v1`
@@ -355,3 +369,5 @@ Re-verification one-liners (run from repo root):
 
 Volatile line numbers cited (routes.py:425, scheduler.py:302-341, cycle_engine.py:56,
 db.py:3205) will drift; the greps above re-locate them.
+
+- Fan purge / air circulation fields (#779, added 2026-12-23 against v0.44.1): `grep -n "fan_" smart_vent/backend/models.py` ; bounds `grep -n "_FAN_INT_BOUNDS\|_fan_quiet_hours_error\|FAN_ON_MODE_MAX_LEN" smart_vent/backend/api/routes.py smart_vent/backend/models.py`

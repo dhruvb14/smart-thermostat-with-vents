@@ -261,6 +261,40 @@ class ThermostatConfig:
     welcome_home_enabled: bool = True
     welcome_home_lead_min: int = 60  # minutes before return_at (0-240)
     welcome_home_hours: float = 1.0  # forced presence window (0.25-12 h)
+    # Fan purge after cycles + idle air circulation (Issue #779). Every default
+    # is OFF or neutral: with both purge durations and the circulation length
+    # at 0 the engine never commands the fan. See docs/fan-circulation.md.
+    # Whole minutes the blower keeps running after a heating / cooling cycle
+    # ends normally (0-30; 0 = off).
+    fan_purge_heat_min: int = 0
+    fan_purge_cool_min: int = 0
+    # Skip (or end) a COOLING purge while the thermostat's current_humidity is
+    # at or above this %RH — the wet coil re-evaporates into the house
+    # (1-100; None = no limit). Heating purges ignore it.
+    fan_purge_max_humidity: int | None = 60
+    # Circulation run length in whole minutes (0-60; 0 = off) and the fan-idle
+    # time that triggers it (10-720 min).
+    fan_circulation_min: int = 0
+    fan_circulation_idle_min: int = 60
+    # House-local "HH:MM" window with no circulation (overnight allowed). Both
+    # set or both None.
+    fan_circulation_quiet_start: str | None = None
+    fan_circulation_quiet_end: str | None = None
+    fan_circulation_in_vacation: bool = False
+    # The climate fan_mode that runs the blower continuously. None means
+    # auto-detect "on" from the entity's fan_modes.
+    fan_on_mode: str | None = None
+    # A switch.* / fan.* / input_boolean.* entity that runs the blower, for a
+    # thermostat whose integration exposes the fan as a plain toggle instead
+    # of climate fan modes. None means the thermostat's fan mode (above). A
+    # run turns it on and, at the end, back off.
+    fan_entity_id: str | None = None
+    # Where the cooling purge's humidity limit reads indoor humidity: a
+    # sensor.* entity whose device_class is humidity. None means the
+    # thermostat's own current_humidity. A picked sensor with no fresh reading
+    # (sensor_stale_after_min) skips the cooling purge rather than run it
+    # unchecked.
+    fan_humidity_entity_id: str | None = None
     # Short-cycle protection (Issue #208). Rapid stop/start of a compressor is a
     # primary equipment-failure mode.
     # min_cycle_runtime_min: once a cycle starts, defer its normal completion
@@ -473,6 +507,52 @@ class RoomLiveState:
 
 
 @dataclass
+class FanRun:
+    """One stretch of Plenum holding a thermostat's fan on (Issue #779).
+
+    Persisted in ``fan_runs`` so a restart mid-run can still restore the fan
+    mode and re-open the vents the run held closed. ``ended_at`` is None while
+    the run is open; at most one run per thermostat is open at a time.
+    """
+
+    id: str
+    thermostat_entity_id: str
+    kind: str  # 'purge' | 'circulation'
+    started_at: datetime
+    planned_end_at: datetime
+    fan_mode_on: str  # the mode Plenum commanded ("on" for a fan switch)
+    # The mode to restore at the end: what the thermostat showed before (a
+    # fan switch's state before, "off").
+    fan_mode_before: str | None = None
+    cycle_id: str | None = None  # the cycle a purge follows
+    direction: str | None = None  # 'heating' | 'cooling' for a purge
+    ended_at: datetime | None = None
+    end_reason: str | None = None
+    held_vents: list[str] = field(default_factory=list)  # vent entity ids
+    # The switch / fan / input_boolean the run turned on; None when the run
+    # used the thermostat's fan mode. Kept on the run, not read from the
+    # settings, so a run always turns off what it turned on.
+    fan_entity_id: str | None = None
+
+
+@dataclass
+class FanRunStatus:
+    """The fan run a zone is in right now (Issue #779), for status payloads."""
+
+    kind: str  # 'purge' | 'circulation'
+    # Cycle direction a purge follows ('heating' | 'cooling'); None for circulation.
+    direction: str | None
+    started_at: datetime
+    planned_end_at: datetime
+    fan_mode: str  # the fan_mode Plenum commanded, e.g. "on"; "on" for a fan switch run
+    # Vents Plenum is holding closed so the run cannot push their room past
+    # its target or comfort band.
+    held_vents: list[str] = field(default_factory=list)
+    # The fan switch the run turned on; None when it set the thermostat's fan mode.
+    fan_entity_id: str | None = None
+
+
+@dataclass
 class ZoneStatus:
     """Summarised status for one thermostat zone (all rooms sharing that thermostat)."""
 
@@ -484,3 +564,5 @@ class ZoneStatus:
     cycle_id: str | None
     cycle_started_at: datetime | None
     rooms: list[RoomLiveState] = field(default_factory=list)
+    # Fan purge / circulation run in progress (Issue #779); None when idle.
+    fan_run: FanRunStatus | None = None

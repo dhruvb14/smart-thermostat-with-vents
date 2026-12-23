@@ -451,6 +451,15 @@ class Scheduler:
         return self._dev_mode
 
     async def set_dev_mode(self, enabled: bool) -> None:
+        if enabled and not self._dev_mode:
+            # Dev mode intercepts every HA write, so a REAL fan run (Issue
+            # #779) must be undone first, while its restore command can still
+            # reach the thermostat. Cycle aborts keep their existing ordering.
+            for tid, eng in list(self._engines.items()):
+                try:
+                    await eng.end_fan_run(self._db_conn, reason="developer mode enabled")
+                except Exception:
+                    log.exception("Failed to end the fan run for %s before dev mode", tid)
         self._dev_mode = enabled
         self._ha.dev_mode = enabled
         await db.set_system_setting(self._db_conn, "developer_mode", "1" if enabled else "0")
@@ -1271,6 +1280,10 @@ class Scheduler:
         # 0 = keep forever: skip the DELETE outright rather than passing 0 days,
         # which would compute a cutoff of "now" and delete the entire archive.
         cy_count = await db.purge_cycle_logs(self._db_conn, metrics_days) if metrics_days else 0
+        # Fan runs (Issue #779) follow the cycle history they extend; an open
+        # run is never purged.
+        if metrics_days:
+            await db.purge_fan_runs(self._db_conn, metrics_days)
         if ev_count or cy_count:
             log.info(
                 "Log purge complete — removed %d event rows (>%dd), %d cycle rows "
@@ -1520,4 +1533,6 @@ class Scheduler:
                 }
                 for r in s.rooms
             ],
+            # Fan purge / circulation run in progress (Issue #779), or None.
+            "fan_run": engine.fan.status_dict(),
         }
