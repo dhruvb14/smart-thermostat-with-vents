@@ -682,13 +682,17 @@ class TestBackupRestoreFailures:
         db_bytes = await (await client.get("/api/backup")).read()
         assert db_bytes[:16] == b"SQLite format 3\x00"
 
+        import backend.scheduler as scheduler_mod
+
         moved: list = []
 
         def _boom(src, dst):
             moved.append((src, dst))
             raise OSError("cross-device link on /secret/path")
 
-        monkeypatch.setattr(routes_mod.shutil, "move", _boom)
+        # The swap lives in reload_db since #781 (os.replace, after the old
+        # connection is closed); a failed swap reopens the old database.
+        monkeypatch.setattr(scheduler_mod.os, "replace", _boom)
 
         resp = await client.post("/api/restore", data={"file": io.BytesIO(db_bytes)})
         assert resp.status == 500

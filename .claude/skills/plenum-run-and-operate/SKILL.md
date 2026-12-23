@@ -245,8 +245,8 @@ Doc of record: `docs/backup-restore.md`. Verified endpoints in
 
 | Action | Endpoint | UI | Notes |
 |---|---|---|---|
-| Backup | `GET /api/backup` (routes.py:3653) | Settings → **Download backup** | Uses `sqlite3.backup()` for a WAL-consistent snapshot — copying `app.db` off disk can miss unflushed `-wal` writes. Serves `app.db` as an attachment; snapshot is read into memory and the temp file deleted (disk-leak fix, issue #298). |
-| Restore | `POST /api/restore` (routes.py:3694) | Settings → **Restore** (file upload) | Multipart field `file`; validates SQLite magic bytes (`SQLite format 3\0`), swaps the file, then `scheduler.reload_db()` reloads the connection **in place — no add-on restart needed**. |
+| Backup | `GET /api/backup` (routes.py:4666) | Settings → **Download backup** | Uses `sqlite3.backup()` for a WAL-consistent snapshot — copying `app.db` off disk can miss unflushed `-wal` writes. Serves `app.db` as an attachment; snapshot is read into memory and the temp file deleted (disk-leak fix, issue #298). |
+| Restore | `POST /api/restore` (routes.py:4707) | Settings → **Restore** (file upload) | Multipart field `file`; writes the upload to a temp file **beside `app.db`**, validates SQLite magic bytes (`SQLite format 3\0`), then `scheduler.reload_db(restore_from=tmp)` aborts engines, checkpoints + closes the old connection, deletes leftover `-wal`/`-shm`, `os.replace`s the upload in and reopens **in place — no add-on restart needed**. The tick is held off by `_reload_lock` meanwhile. That order is #781: swapping first let the old WAL replay onto the restored file (`database disk image is malformed`). |
 
 Both endpoints sit behind the same auth boundary as the rest of `/api/*`
 (direct-port login when `require_auth` is on; unaffected via HA ingress) and,

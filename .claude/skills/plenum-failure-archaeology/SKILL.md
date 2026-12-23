@@ -598,6 +598,19 @@ run.sh:82) + a
 one-shot `run.sh` migration; docs corrected with `docker inspect` recipes
 (`docs/backup-restore.md`). Settled.
 
+**#781 — restore corrupted `app.db` on a busy system.** `POST /api/restore`
+`shutil.move`d the upload over `app.db` while the scheduler's WAL connection
+was open, then `reload_db()` closed it. Both swap shapes (rename on one
+filesystem; copy into the live inode across `/tmp` → `/config` in the add-on)
+left the old `app.db-wal` beside the restored file, and the next open
+replayed it: `database disk image is malformed`. Invisible to tests because
+every restore test restored the backup it had just taken (replaying identical
+pages changes nothing). Fix: `reload_db(restore_from=…)` aborts engines,
+`wal_checkpoint(TRUNCATE)`, closes, deletes `-wal`/`-shm`, `os.replace`s an
+upload written beside `app.db`, reopens; `_reload_lock` holds the tick off; a
+failed swap reopens the old DB. Regression tests (`test_restore_wal.py`)
+restore a backup OLDER than live data while the WAL holds frames. Settled.
+
 **#89 — rename to Plenum.** DB migrated `flair.db` → `app.db` via one-shot
 startup rename; the **add-on slug stayed `flair_replacement` on purpose**
 (changing it orphans every install's data dir) and the GitHub repo name

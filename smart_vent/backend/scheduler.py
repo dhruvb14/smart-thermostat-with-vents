@@ -11,6 +11,7 @@ Central scheduler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -106,6 +107,10 @@ class Scheduler:
         self._engines: dict[str, CycleEngine] = {}
         # Serializes _sync_engines against concurrent invocation (#434).
         self._sync_engines_lock = asyncio.Lock()
+        # Held by reload_db for the whole close → swap → reopen, and by every
+        # engine tick, so a tick never runs against a connection that is
+        # being torn down or with engines from the world being replaced (#781).
+        self._reload_lock = asyncio.Lock()
         self._apscheduler = AsyncIOScheduler()
         self._db_conn: aiosqlite.Connection = None  # type: ignore[assignment]
         self._system_enabled: bool = True
@@ -282,9 +287,19 @@ class Scheduler:
             await self._db_conn.close()
         log.info("Scheduler stopped")
 
-    async def reload_db(self) -> None:
-        """Close and reopen the DB connection (e.g. after a restore), then
-        rebuild engines from the new data. APScheduler keeps running.
+    async def reload_db(self, restore_from: str | None = None) -> None:
+        """Close and reopen the DB connection, then rebuild engines from the
+        new data. APScheduler keeps running.
+
+        With ``restore_from`` (``POST /api/restore``), the file at that path
+        replaces ``app.db`` while the connection is closed. The order matters
+        (#781): the old connection is checkpointed and closed, and any
+        ``app.db-wal`` / ``app.db-shm`` it left behind is deleted, BEFORE the
+        swap. Swapping first left the old database's WAL beside the restored
+        file, and the next connection replayed it onto the restored pages —
+        on a busy system that produced "database disk image is malformed".
+        The swap is an ``os.replace``, so ``restore_from`` must be on the same
+        filesystem as ``app.db``.
 
         Engines are torn down BEFORE the swap and rebuilt from scratch after
         it (#430). Surviving engines used to keep in-memory cycles pointing at
@@ -295,7 +310,13 @@ class Scheduler:
         the current cycles coherently; the rebuild then runs restore_from_db
         against the restored data, adopting or discarding its open cycles
         through the normal, tested restore logic.
+
+        The engine tick is held off for the whole reload (``_reload_lock``).
         """
+        async with self._reload_lock:
+            await self._reload_db_locked(restore_from)
+
+    async def _reload_db_locked(self, restore_from: str | None) -> None:
         if self._db_conn:
             for tid, engine in list(self._engines.items()):
                 try:
@@ -303,7 +324,28 @@ class Scheduler:
                 except Exception:
                     log.exception("reload_db: failed to abort engine for %s", tid)
             self._engines.clear()
+            try:
+                # Fold the WAL back into the old file so the close below
+                # leaves nothing behind. Best effort: the old database is
+                # being discarded, and the leftover files are deleted anyway.
+                await self._db_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except Exception:
+                log.exception("reload_db: WAL checkpoint before close failed")
             await self._db_conn.close()
+        swap_error: OSError | None = None
+        if restore_from is not None:
+            # No await from here to the swap: nothing else can run in between.
+            try:
+                for suffix in ("-wal", "-shm"):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(self._db_path + suffix)
+                os.replace(restore_from, self._db_path)
+            except OSError as exc:
+                # Reopen and rebuild from the old database (already
+                # checkpointed, so it is whole) rather than leave the
+                # scheduler with a closed connection, then report the failure.
+                log.exception("reload_db: swapping in %s failed", restore_from)
+                swap_error = exc
         self._db_conn = await aiosqlite.connect(self._db_path)
         self._db_conn.row_factory = aiosqlite.Row
         await db.init_db(self._db_conn)
@@ -325,6 +367,8 @@ class Scheduler:
         self._ha.dev_mode = self._dev_mode
         self._ha.set_dev_logger(self._event_logger)
         await self._sync_engines()
+        if swap_error is not None:
+            raise swap_error
         log.info(
             "Scheduler DB reloaded (system_enabled=%s, dev_mode=%s)",
             self._system_enabled,
@@ -1291,6 +1335,10 @@ class Scheduler:
     # ------------------------------------------------------------------
 
     async def _tick_all(self) -> None:
+        async with self._reload_lock:
+            await self._tick_all_locked()
+
+    async def _tick_all_locked(self) -> None:
         await self._check_vacation_start()
         await self._check_welcome_home()
         await self._check_vacation_expiry()
