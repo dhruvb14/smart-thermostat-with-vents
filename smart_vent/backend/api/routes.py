@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import secrets
-import shutil
 import signal
 import sqlite3
 import tempfile
@@ -4488,8 +4487,16 @@ async def restore_db(request: web.Request) -> web.Response:
     if not isinstance(field, aiohttp.BodyPartReader) or field.name != "file":
         return error("Multipart field 'file' required")
 
-    # Write upload to a temp file first so we can validate before overwriting
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
+    # Write upload to a temp file first so we can validate before overwriting.
+    # It goes next to app.db so reload_db's swap is a single os.replace on
+    # every install; in the add-on /tmp and /config are different filesystems,
+    # where a move would copy the bytes into the live file (#781).
+    with tempfile.NamedTemporaryFile(
+        delete=False,
+        suffix=".db",
+        prefix=".restore-",
+        dir=os.path.dirname(os.path.abspath(db_path)),
+    ) as tmp:
         tmp_path = tmp.name
         while True:
             chunk = await field.read_chunk(65536)
@@ -4507,12 +4514,11 @@ async def restore_db(request: web.Request) -> web.Response:
             os.unlink(tmp_path)
             return error("Uploaded file is not a valid SQLite database")
 
-        # Swap file then reload DB connection — APScheduler keeps running
+        # reload_db closes the live connection, clears its WAL, swaps the
+        # file in and reopens (#781) — APScheduler keeps running.
         scheduler = request.app["scheduler"]
-        log.info("Restore: moving %s → %s", tmp_path, db_path)
-        shutil.move(tmp_path, db_path)
-        log.info("Restore: file moved, reloading DB")
-        await scheduler.reload_db()
+        log.info("Restore: swapping %s → %s", tmp_path, db_path)
+        await scheduler.reload_db(restore_from=tmp_path)
         log.info("Restore: complete")
 
         await emit(request, "info", "system", "Database restored via UI upload")

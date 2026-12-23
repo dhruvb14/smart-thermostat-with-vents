@@ -32,7 +32,11 @@ from backend.scheduler import (
 
 T_A = "climate.a"
 T_B = "climate.b"
-NOW = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+# Far in the future, on the same weekday (a Sunday) as the original
+# 2026-12-20: a few readers, such as get_vacation_snapshot(), use the real
+# clock, so NOW must stay ahead of it. With 2026-12-20 the welcome-home
+# snapshot assertion started failing once that afternoon had passed.
+NOW = datetime(2099, 12, 20, 15, 0, tzinfo=UTC)
 
 
 def _engine() -> MagicMock:
@@ -105,8 +109,8 @@ async def _setting(sched: Scheduler, key: str) -> str:
 def test_parse_instant_handles_empty_naive_and_garbage():
     assert _parse_instant("") is None
     assert _parse_instant("not-a-date") is None
-    assert _parse_instant("2026-12-20T15:00:00") == NOW
-    assert _parse_instant("2026-12-20T10:00:00-05:00") == NOW
+    assert _parse_instant("2099-12-20T15:00:00") == NOW
+    assert _parse_instant("2099-12-20T10:00:00-05:00") == NOW
 
 
 def test_parse_json_dict_rejects_garbage_and_non_objects():

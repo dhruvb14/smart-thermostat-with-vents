@@ -359,21 +359,20 @@ jobs:
       # Needed for .trivyignore and for the local composite action itself.
       - uses: actions/checkout@v6
 
-      # ── Image acquisition: identical to the smoke job's. Fork tokens are
-      # read-only and cannot pull from GHCR, so a fork PR's image arrives as a
-      # `docker save` artifact and is loaded here. Forks are scanned, not
-      # skipped — the whole point of #596 is that no code PR ships an unscanned
-      # image.
+      # ── Image acquisition. Same-repo PRs: Trivy reads the ci-<sha> tag
+      # straight from GHCR, using the login below. Fork PRs: fork tokens are
+      # read-only and cannot pull from GHCR, so the image arrives as the
+      # `docker save` artifact, and Trivy reads that file. Neither path goes
+      # through the local Docker daemon, whose image export breaks Trivy on the
+      # current runner image (see .github/actions/scan-image). Forks are
+      # scanned, not skipped — the whole point of #596 is that no code PR ships
+      # an unscanned image.
       - name: Download fork image artifact
         if: needs.build.outputs.is_fork == 'true'
         uses: actions/download-artifact@v8
         with:
           name: plenum-image
           path: /tmp
-
-      - name: Load fork image
-        if: needs.build.outputs.is_fork == 'true'
-        run: docker load -i /tmp/plenum-image.tar
 
       - name: Log in to GitHub Container Registry
         if: needs.build.outputs.is_fork != 'true'
@@ -383,19 +382,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull prebuilt image
-        if: needs.build.outputs.is_fork != 'true'
-        run: docker pull ${{ needs.build.outputs.image }}
-
-      - name: Resolve image ref
-        id: img
-        run: |
-          if [ "${{ needs.build.outputs.is_fork }}" = "true" ]; then
-            echo "ref=plenum-e2e:latest" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=${{ needs.build.outputs.image }}" >> "$GITHUB_OUTPUT"
-          fi
-
       # A fork PR's GITHUB_TOKEN is read-only whatever `permissions:` above
       # asks for, so the SARIF upload would fail on a fork for a reason that
       # has nothing to do with the image. The scan itself, and its CRITICAL
@@ -403,7 +389,8 @@ jobs:
       - name: Scan the image this PR built
         uses: ./.github/actions/scan-image
         with:
-          image-ref: ${{ steps.img.outputs.ref }}
+          image-ref: ${{ needs.build.outputs.is_fork != 'true' && needs.build.outputs.image || '' }}
+          image-tar: ${{ needs.build.outputs.is_fork == 'true' && '/tmp/plenum-image.tar' || '' }}
           summary-title: "PR Image Vulnerability Scan"
           upload-sarif: ${{ needs.build.outputs.is_fork != 'true' }}
 

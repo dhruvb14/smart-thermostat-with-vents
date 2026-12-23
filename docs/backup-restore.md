@@ -16,6 +16,21 @@ The **Settings** page also has a **Restore** button that accepts an `app.db` fil
 2. The current DB is swapped for the uploaded one.
 3. The database connection is reloaded in place — the scheduler keeps running, so you don't need to restart the add-on.
 
+### How the swap is done
+
+The live database runs in SQLite's WAL mode, so recent writes sit in `app.db-wal` beside the main file until SQLite folds them in. A restore therefore settles the old database before the uploaded file goes anywhere near it:
+
+1. The engine tick is held off until the restore finishes, and any running cycle is aborted against the old database.
+2. The old connection is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) and closed.
+3. Any `app.db-wal` / `app.db-shm` left beside `app.db` is deleted.
+4. The uploaded file, which was written to a temporary file in the same folder as `app.db`, is renamed over `app.db` in one step, and a new connection is opened.
+
+If the rename fails, the old database is reopened and the restore reports an error, so the add-on keeps running on the data it had.
+
+Versions before this fix swapped the file first and closed the connection afterwards. The old database's `app.db-wal` then survived the swap, and SQLite replayed it onto the restored file: on a busy system the restored database came out as a mix of the two and failed with `database disk image is malformed` ([#781](https://github.com/dhruvb14/smart-thermostat-with-vents/issues/781)). If a restore on an older version left you with that error, restore the same backup again on this version.
+
+Nothing else may hold `app.db` open during a restore. In the add-on nothing does; if you run the stdio MCP server (`python -m backend.mcp_server`) against the same data directory, stop it first.
+
 ## Access control
 
 Both endpoints sit behind the same trust model as the rest of the API: over

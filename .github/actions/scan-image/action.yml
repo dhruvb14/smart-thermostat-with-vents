@@ -58,10 +58,18 @@ description: >
 inputs:
   image-ref:
     description: >
-      Image reference to scan. Must already be pullable or loaded into the
-      local Docker daemon (the caller pulls the GHCR tag or `docker load`s the
-      fork artifact first, exactly as the smoke job does).
-    required: true
+      Registry reference to scan (a GHCR tag). Trivy reads it straight from
+      the registry, so the job must be logged in to GHCR first; the image does
+      not need to be pulled. Give exactly one of image-ref and image-tar.
+    required: false
+    default: ""
+  image-tar:
+    description: >
+      Path to a `docker save` tarball to scan instead, such as a fork PR's
+      `plenum-image` artifact. Trivy reads the file directly; it does not need
+      to be loaded into Docker. Give exactly one of image-ref and image-tar.
+    required: false
+    default: ""
   summary-title:
     description: "Heading for the job-summary section."
     required: false
@@ -81,11 +89,37 @@ runs:
     # One scan, two derived reports (#414 did the same for the source scan in
     # lint.yml). `trivy convert` only accepts Trivy's native JSON — it cannot
     # read a SARIF report back — so JSON has to be the scan's own output format.
+    - name: Check which image to scan
+      shell: bash
+      env:
+        IMAGE_REF: ${{ inputs.image-ref }}
+        IMAGE_TAR: ${{ inputs.image-tar }}
+      run: |
+        if [ -n "${IMAGE_REF}" ] && [ -n "${IMAGE_TAR}" ]; then
+          echo "::error::Give scan-image exactly one of image-ref and image-tar, not both."
+          exit 1
+        fi
+        if [ -z "${IMAGE_REF}" ] && [ -z "${IMAGE_TAR}" ]; then
+          echo "::error::Give scan-image an image-ref or an image-tar."
+          exit 1
+        fi
+
+    # Never read the image out of the local Docker daemon. Trivy's default
+    # source order tries Docker first, and since the ubuntu-26.04 runner image
+    # 20261214 its export of a pulled image fails with "failed to analyze
+    # layer ... blobs/sha256/... not found in tar" (the containerd image store
+    # can leave shared layers out of an image export: moby/moby#49473). The
+    # scan then dies before it reports a single finding. Reading the registry
+    # (remote) or the saved tarball (input) skips the daemon, scans the same
+    # bytes the jobs downstream run, and no longer needs a `docker pull`.
     - name: Run Trivy vulnerability scan on image
       uses: aquasecurity/trivy-action@master
+      env:
+        TRIVY_IMAGE_SRC: remote
       with:
         scan-type: "image"
         image-ref: ${{ inputs.image-ref }}
+        input: ${{ inputs.image-tar }}
         format: "json"
         output: "trivy-image-output.json"
         # Passed explicitly rather than relying on Trivy's default pickup of
@@ -145,12 +179,35 @@ runs:
           echo "blocking=$((CRITICAL + HIGH + MEDIUM + SECRETS))"
         } >> "$GITHUB_OUTPUT"
 
+    # The findings table goes to the job summary, which the REST API does not
+    # serve. Anyone reading the job log instead (`gh api …/actions/jobs/<id>/logs`)
+    # used to see the counts and nothing else, so naming the package to fix
+    # meant pulling or rebuilding the image (#780). One line per finding,
+    # blocking first, using the same rule as the counts above. A secret prints
+    # its rule and location only, never the matched text.
+    - name: List findings in the job log
+      if: always() && steps.counts.outputs.blocking != ''
+      shell: bash
+      run: |
+        jq -r '
+          def fixable: (.FixedVersion // "") != "";
+          def blocking: .Severity == "CRITICAL"
+            or ((.Severity == "HIGH" or .Severity == "MEDIUM") and fixable);
+          def row($t): "  \(.Severity)  \(.VulnerabilityID)  \(.PkgName) \(.InstalledVersion) -> \(if fixable then .FixedVersion else "no fix" end)  (\($t))";
+          [.Results[]? | .Target as $t | (.Vulnerabilities // [])[] | {b: blocking, r: row($t)}] as $v
+          | [.Results[]? | .Target as $t | (.Secrets // [])[] | "  SECRET  \(.RuleID)  (\($t):\(.StartLine))"] as $s
+          | (($v | map(select(.b)) | map(.r)) + $s) as $block
+          | ($v | map(select(.b | not)) | map(.r)) as $advisory
+          | "Blocking findings:", (if $block == [] then "  (none)" else $block[] end),
+            "Advisory findings:", (if $advisory == [] then "  (none)" else $advisory[] end)
+        ' trivy-image-output.json
+
     - name: Report findings in the job summary
       if: always()
       shell: bash
       env:
         TITLE: ${{ inputs.summary-title }}
-        IMAGE_REF: ${{ inputs.image-ref }}
+        IMAGE_REF: ${{ inputs.image-ref || inputs.image-tar }}
         CRITICAL: ${{ steps.counts.outputs.critical }}
         HIGH: ${{ steps.counts.outputs.high }}
         MEDIUM: ${{ steps.counts.outputs.medium }}
