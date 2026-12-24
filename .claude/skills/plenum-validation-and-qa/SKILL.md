@@ -397,6 +397,14 @@ Rules of the house:
    design — corrected in PR #388).
 5. If a golden won't stabilise between the update and verify passes, you have
    un-frozen volatile UI — wrap it in `<Frozen>` (section 6).
+6. Collapsible UI (#786): a golden only covers what is open. The Thermostats
+   page's sections come from `smart_vent/frontend/src/thermostatSections.json`;
+   `e2e/tests/thermostat-sections.spec.ts` loops over that file and takes one
+   element screenshot per section, and `Thermostats.sections.test.tsx` fails
+   when the page renders a section the file does not list. Adding a section
+   means one JSON entry, and the goldens follow. A spec that fills a field in a
+   collapsed section must open it first (`Expand all`): Playwright waits for an
+   input to be visible before `fill`, and times out on a hidden one.
 
 ---
 
