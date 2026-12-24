@@ -397,11 +397,22 @@ class StaleSensorSchema(Schema):
     reason = fields.Str()
 
 
+class IgnoredSensorSchema(Schema):
+    """A room sensor the engine leaves out because it is not a temperature (#782)."""
+
+    entity_id = fields.Str()
+    reason = fields.Str()
+    device_class = fields.Str(allow_none=True)
+    unit = fields.Str(allow_none=True)
+    detail = fields.Str()
+
+
 class StaleRoomSchema(Schema):
     room_id = fields.Str()
     room_name = fields.Str()
     thermostat_entity_id = fields.Str()
     stale_sensors = fields.List(fields.Nested(StaleSensorSchema))
+    ignored_sensors = fields.List(fields.Nested(IgnoredSensorSchema))
 
 
 class SensorHealthSchema(Schema):
@@ -631,6 +642,13 @@ class EcoImpactResponseSchema(Schema):
     avg_drift_f = fields.Float()
     days = fields.List(fields.Nested(EcoImpactDaySchema))
     rooms = fields.List(fields.Nested(EcoImpactRoomSchema))
+
+
+class SeedUncheckedSensorRequestSchema(Schema):
+    """POST /api/dev/seed-unchecked-sensor body (Issue #782, E2E stack only)."""
+
+    room_id = fields.Str(required=True)
+    entity_id = fields.Str(required=True)
 
 
 class SeedDemoMetricsRequestSchema(Schema):

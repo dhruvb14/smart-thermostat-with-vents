@@ -7,7 +7,7 @@ A **zone** is everything a single thermostat controls. A **room** belongs to exa
 Every room has:
 
 - A **name** and a **thermostat** (`climate.*`) it belongs to.
-- Zero or more **temperature sensors** (`sensor.*`). Their values are averaged to determine "room temperature". Sensors reporting °C are converted to °F automatically.
+- Zero or more **temperature sensors** (`sensor.*`). Their values are averaged to determine "room temperature". Sensors reporting °C are converted to °F automatically. Only sensors that report a temperature can be added: one whose `device_class` is something other than `temperature` (humidity, battery, power…) or whose unit is something other than °F / °C (including K) is refused, and the picker does not offer it. A sensor with no unit and no device class is allowed. See [Non-temperature sensor guard](./safety.md#non-temperature-sensor-guard) for what happens to one added before this check existed.
 - An **Include thermostat sensor** toggle — when on, the thermostat's own ambient reading is averaged in alongside the room sensors.
 - Zero or more **vents** (`cover.*`). Each vent stores its own **control method** (see [Vent control methods](./vent-control.md)).
 - Zero or more **presence sensors** (`binary_sensor.*`) plus a **presence holdover** (hours) and a **presence target temp**. See [Presence & motion](./presence.md). Vacation [welcome home](./vacation-mode.md#welcome-home) enters a room the same way, as one presence event, so it follows the same priority.

@@ -639,6 +639,7 @@ describe("Rooms card — live status", () => {
           room_id: "room-1",
           room_name: "Living Room",
           thermostat_entity_id: "climate.test",
+          ignored_sensors: [],
           stale_sensors: [{ entity_id: "sensor.one", age_seconds: 5400, reason: "stale" }],
         },
       ],
@@ -658,6 +659,7 @@ describe("Rooms card — live status", () => {
           room_id: "room-1",
           room_name: "Living Room",
           thermostat_entity_id: "climate.test",
+          ignored_sensors: [],
           stale_sensors: [
             { entity_id: "sensor.never", age_seconds: null, reason: "not_in_cache" },
             { entity_id: "sensor.null_age", age_seconds: null, reason: "stale" },

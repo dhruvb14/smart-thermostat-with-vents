@@ -269,7 +269,7 @@ Go to **Rooms → + Add room**
 
 Click **Configure sensors & vents →** on any room card.
 
-**Temperature Sensors** — add all `sensor.*` entities in the room. The engine averages them. Add as many as you want.
+**Temperature Sensors** — add all temperature `sensor.*` entities in the room. The engine averages them. Add as many as you want. Only sensors that report °F or °C are offered, so the humidity half of a temperature/humidity multi-sensor can't be averaged in by mistake.
 
 **Vents** — add the `cover.*` entities for each vent in the room. These are what gets opened and closed during cycles.
 

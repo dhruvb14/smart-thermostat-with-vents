@@ -14,6 +14,7 @@ const room = (over: Partial<SensorHealth["rooms"][number]> = {}) => ({
   room_name: "Guest Room",
   thermostat_entity_id: "climate.downstairs",
   stale_sensors: [],
+  ignored_sensors: [],
   ...over,
 });
 
@@ -31,6 +32,28 @@ describe("StaleSensorsBanner", () => {
 
   it("renders nothing when the health fetch fails", async () => {
     vi.mocked(api.getSensorHealth).mockRejectedValue(new Error("network blip"));
+    const { container } = render(<StaleSensorsBanner />);
+    await waitFor(() => expect(api.getSensorHealth).toHaveBeenCalled());
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("leaves a room listed only for a non-temperature sensor to its own banner (#782)", async () => {
+    vi.mocked(api.getSensorHealth).mockResolvedValue({
+      stale_after_min: 90,
+      rooms: [
+        room({
+          ignored_sensors: [
+            {
+              entity_id: "sensor.guest_humidity",
+              reason: "not_temperature",
+              device_class: "humidity",
+              unit: "%",
+              detail: "measures humidity in %",
+            },
+          ],
+        }),
+      ],
+    });
     const { container } = render(<StaleSensorsBanner />);
     await waitFor(() => expect(api.getSensorHealth).toHaveBeenCalled());
     expect(container.firstChild).toBeNull();

@@ -301,7 +301,11 @@ shows the old version in the UI footer.
   visual-regression goldens render deterministic schedule-status text — see
   `plenum-ci-and-release` for the full story. Since #729 that `TIMEZONE` is
   also the zone the UI renders and parses every time in (the browser stays
-  pinned to UTC), which `e2e/tests/time-zones.spec.ts` exercises.
+  pinned to UTC), which `e2e/tests/time-zones.spec.ts` exercises. Since
+  #782: `PLENUM_E2E_FIXTURES: "1"` unlocks the dev-mode-only
+  `POST /api/dev/seed-unchecked-sensor`, which
+  `e2e/tests/misconfigured-sensors.spec.ts` uses to recreate a pre-#782 room
+  holding a humidity sensor (`sensor.kitchen_humidity` in the HA fixture).
 
 `docker-compose.test.celsius.yml` is a **layered override**, not standalone —
 its entire body overrides one value, `TEMPERATURE_UNIT: "C"` on the plenum

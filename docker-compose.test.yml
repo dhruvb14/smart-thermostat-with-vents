@@ -64,6 +64,11 @@ services:
       # browser clock to the same absolute instant (14:00Z) — see e2e/fixtures.ts.
       PLENUM_CLOCK_OVERRIDE: "2025-06-04T10:00:00-04:00"
       TIMEZONE: "America/New_York"
+      # Unlocks POST /api/dev/seed-unchecked-sensor (#782), which stores a room
+      # sensor without the temperature check, as a pre-#782 install has it, so
+      # the misconfigured-sensor banner can be screenshotted. Test stack only:
+      # the route answers 404 anywhere this is not "1".
+      PLENUM_E2E_FIXTURES: "1"
     depends_on:
       homeassistant:
         condition: service_started

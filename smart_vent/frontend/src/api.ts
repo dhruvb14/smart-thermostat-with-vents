@@ -875,13 +875,19 @@ export const clearPresenceHoldover = (roomId: string): Promise<void> =>
 
 export const getHAEntities = (
   domain: string | string[],
-  opts?: { hasAttribute?: string; excludeIcon?: string; deviceClass?: string }
+  opts?: {
+    hasAttribute?: string;
+    excludeIcon?: string;
+    deviceClass?: string;
+    temperatureSensor?: boolean;
+  }
 ) => {
   const domainParam = Array.isArray(domain) ? domain.join(",") : domain;
   const params = new URLSearchParams({ domain: domainParam });
   if (opts?.hasAttribute) params.set("has_attribute", opts.hasAttribute);
   if (opts?.excludeIcon) params.set("exclude_icon", opts.excludeIcon);
   if (opts?.deviceClass) params.set("device_class", opts.deviceClass);
+  if (opts?.temperatureSensor) params.set("temperature_sensor", "true");
   return api<HAEntity[]>(`/api/ha/entities?${params}`);
 };
 
@@ -1185,11 +1191,23 @@ export interface StaleSensor {
   reason: "stale" | "not_in_cache";
 }
 
+// A room sensor the engine leaves out of the room average because it does not
+// measure temperature, e.g. a humidity sibling on a multi-sensor (#782).
+// `detail` completes "it …", e.g. "measures humidity in %".
+export interface IgnoredSensor {
+  entity_id: string;
+  reason: "not_temperature";
+  device_class: string | null;
+  unit: string | null;
+  detail: string;
+}
+
 export interface StaleRoom {
   room_id: string;
   room_name: string;
   thermostat_entity_id: string;
   stale_sensors: StaleSensor[];
+  ignored_sensors: IgnoredSensor[];
 }
 
 export interface SensorHealth {

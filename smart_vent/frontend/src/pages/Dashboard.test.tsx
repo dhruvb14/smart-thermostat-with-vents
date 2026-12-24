@@ -464,6 +464,7 @@ describe("Dashboard Page", () => {
           room_id: "r1",
           room_name: "Bedroom",
           thermostat_entity_id: "climate.test",
+          ignored_sensors: [],
           stale_sensors: [{ entity_id: "sensor.bedroom_temp", age_seconds: 5400, reason: "stale" }],
         },
       ],

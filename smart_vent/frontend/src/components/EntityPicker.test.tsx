@@ -35,6 +35,7 @@ describe("EntityPicker", () => {
       hasAttribute: undefined,
       excludeIcon: undefined,
       deviceClass: undefined,
+      temperatureSensor: undefined,
     });
     view.rerender(<EntityPicker domain={["switch", "fan"]} onSelect={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole("textbox")).toBeInTheDocument());
