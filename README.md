@@ -1,5 +1,14 @@
 # Plenum
 
+[![Designed for Home Assistant](https://img.shields.io/badge/Designed%20for-Home%20Assistant-41BDF5?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
+
+[![Lint & Test](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/lint.yml/badge.svg?branch=main&event=push)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/lint.yml?query=branch%3Amain+event%3Apush)
+[![Beta channel](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/beta.yml/badge.svg?branch=main&event=push)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/beta.yml?query=branch%3Amain+event%3Apush)
+[![CodeQL](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/github-code-scanning/codeql)
+[![Stable release](https://img.shields.io/github/v/release/dhruvb14/smart-thermostat-with-vents?label=stable)](https://github.com/dhruvb14/smart-thermostat-with-vents/releases/latest)
+[![Beta version](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdhruvb14%2Fsmart-thermostat-with-vents%2Fmain%2Fsmart_vent_beta%2Fconfig.yaml&query=%24.version&label=beta&color=orange)](https://github.com/dhruvb14/smart-thermostat-with-vents/blob/main/smart_vent_beta/CHANGELOG.md)
+[![License: AGPL-3.0-or-later](https://img.shields.io/github/license/dhruvb14/smart-thermostat-with-vents)](LICENSE)
+
 > **AI-generated disclaimer:** this project — code, tests, and documentation — was developed with substantial help from AI coding assistants. Review the diffs, run the tests, and exercise normal judgement before trusting it to run your HVAC.
 
 ## About this project
@@ -128,11 +137,23 @@ See [`docs/safety.md`](./docs/safety.md) for how each protection works and how t
 
 ### Option A — Home Assistant Add-on (recommended)
 
-1. In HA, go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories**
-2. Add this repository URL
-3. Find **Plenum** and click **Install**
-4. Go to the add-on **Configuration** tab and set your **`timezone`** (e.g. `America/New_York`) — no token or URL is needed when running as an HA add-on
-5. Click **Start** — the UI is available via the **Open Web UI** button (HA Ingress)
+Click to add the Plenum repository to your Home Assistant:
+
+[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fdhruvb14%2Fsmart-thermostat-with-vents)
+
+Or add it by hand: in HA, go to **Settings → Add-ons → Add-on Store → ⋮ → Repositories** and paste:
+
+```
+https://github.com/dhruvb14/smart-thermostat-with-vents
+```
+
+Then:
+
+[![Open your Home Assistant instance and show the add-on store.](https://my.home-assistant.io/badges/supervisor_store.svg)](https://my.home-assistant.io/redirect/supervisor_store/)
+
+1. Open the add-on store (button above), find **Plenum** and click **Install**. The same repository also offers **Plenum (Beta)**, which tracks `main`; install stable unless you want to test unreleased changes.
+2. Go to the add-on **Configuration** tab and set your **`timezone`** (e.g. `America/New_York`) — no token or URL is needed when running as an HA add-on
+3. Click **Start** — the UI is available via the **Open Web UI** button (HA Ingress)
 
 ### Option B — Docker (standalone / testing)
 
