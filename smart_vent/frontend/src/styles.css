@@ -645,6 +645,8 @@ body {
 /* ── Collapsible sections (Thermostats page, #786) ── */
 .tsec {
   border-top: 1px solid var(--gray-200);
+  /* A deep link scrolls the section to the top; keep it clear of the sticky nav. */
+  scroll-margin-top: 4.5rem;
 }
 .tsec-heading {
   margin: 0;
@@ -657,7 +659,7 @@ body {
   box-sizing: border-box;
   width: 100%;
   display: grid;
-  grid-template-columns: 14px minmax(0, 13.5rem) minmax(0, 1fr) auto;
+  grid-template-columns: 14px minmax(0, 14rem) minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.25rem 0.75rem;
   padding: 0.8rem 0.25rem;
@@ -698,12 +700,21 @@ body {
   align-items: flex-start;
   gap: 0.75rem;
 }
+.tsec-card {
+  margin-bottom: 1rem;
+}
+/* A collapsed card is one row, as compact as the House-wide row above it. */
+.tsec-card.is-collapsed {
+  padding-top: 0.9rem;
+  padding-bottom: 0.9rem;
+}
+/* Same columns (and side padding) as a section header, so the card summary
+   lines up with the House-wide summary and with every other card. */
 .tsec-card-head .tsec-toggle {
   flex: 1 1 auto;
   min-width: 0;
-  grid-template-columns: 14px auto minmax(0, 1fr) auto;
   align-items: start;
-  padding: 0;
+  padding: 0 0.25rem;
 }
 .tsec-card-head .tsec-chevron {
   margin-top: 0.35rem;

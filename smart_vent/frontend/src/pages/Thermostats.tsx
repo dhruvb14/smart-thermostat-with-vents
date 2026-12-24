@@ -631,7 +631,7 @@ function ThermostatCard({
   );
 
   return (
-    <div className="card" style={{ marginBottom: "1rem" }}>
+    <div className={`card tsec-card${cardOpen ? "" : " is-collapsed"}`}>
       {/* Header. The name block is the card's own collapse toggle (#786);
           the action buttons sit beside it, never inside it. */}
       <div className="tsec-card-head" style={{ marginBottom: cardOpen ? "1rem" : 0 }}>
@@ -648,15 +648,11 @@ function ThermostatCard({
               {form.name || <span className="text-muted">(unnamed)</span>}
             </span>
             <span className="font-mono text-muted" style={{ fontSize: ".78rem" }}>
-              {/* Break a long entity id after its domain on narrow phones,
+              {/* Break a long entity id after a "." or "_" on narrow phones,
                   never in the middle of a word. */}
-              {config.thermostat_entity_id.split(".").map((part, i) => (
+              {(config.thermostat_entity_id.match(/[^._]+[._]?|[._]/g) ?? []).map((part, i) => (
                 <Fragment key={i}>
-                  {i > 0 && (
-                    <>
-                      .<wbr />
-                    </>
-                  )}
+                  {i > 0 && <wbr />}
                   {part}
                 </Fragment>
               ))}
@@ -1603,6 +1599,7 @@ export default function Thermostats() {
   // update/verify pass) starts from the same state.
   const [openSections, setOpenSections] = useState<ReadonlySet<string>>(new Set());
   const [openCards, setOpenCards] = useState<ReadonlySet<string>>(new Set());
+  const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [outsideEntity, setOutsideEntity] = useState<string | null | undefined>(undefined);
   const [staleAfterMin, setStaleAfterMin] = useState<number | null>(null);
 
@@ -1662,13 +1659,21 @@ export default function Thermostats() {
         const openCard = card;
         setOpenCards((cur) => new Set(cur).add(openCard));
       }
-      // After React has shown the panel. jsdom has no scrollIntoView.
-      setTimeout(() => document.getElementById(hash)?.scrollIntoView?.({ block: "start" }), 0);
+      setScrollTarget(hash);
     };
     openFromHash();
     window.addEventListener("hashchange", openFromHash);
     return () => window.removeEventListener("hashchange", openFromHash);
   }, [loading, configs]);
+
+  // Scroll once the card and section opened above have rendered. A timer
+  // raced React's render on a slow machine and scrolled while the panel was
+  // still hidden, which does nothing. jsdom has no scrollIntoView.
+  useEffect(() => {
+    if (scrollTarget === null) return;
+    document.getElementById(scrollTarget)?.scrollIntoView?.({ block: "start" });
+    setScrollTarget(null);
+  }, [scrollTarget, openCards, openSections]);
 
   const allKeys = [
     HOUSE_SECTION_ID,
