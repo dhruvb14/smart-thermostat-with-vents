@@ -318,9 +318,16 @@ class Scheduler:
 
     async def _reload_db_locked(self, restore_from: str | None) -> None:
         if self._db_conn:
+            # Retire, not just abort (#785): the abort's own setpoint restore
+            # comes back as a climate state change, and that listener, a
+            # presence event or an API kick would otherwise tick this engine
+            # the moment the abort releases its lock — starting a cycle or a
+            # fan run on an engine about to be discarded, which nothing would
+            # ever tick again. Those callers do not take _reload_lock (taking
+            # it would deadlock: _reset_and_reevaluate runs inside _tick_all).
             for tid, engine in list(self._engines.items()):
                 try:
-                    await engine.force_abort(self._db_conn, reason="database restored")
+                    await engine.retire(self._db_conn, reason="database restored")
                 except Exception:
                     log.exception("reload_db: failed to abort engine for %s", tid)
             self._engines.clear()
@@ -1154,9 +1161,11 @@ class Scheduler:
                 # engines still in the map. Abort + close before del. (#285)
                 eng = self._engines[tid]
                 try:
-                    await eng.force_abort(self._db_conn, reason="thermostat removed")
+                    # Retire (#785): a tick already waiting on this engine
+                    # must not start a cycle after it leaves the map.
+                    await eng.retire(self._db_conn, reason="thermostat removed")
                 except Exception as exc:
-                    log.error("force_abort failed while removing engine %s: %s", tid, exc)
+                    log.error("retire failed while removing engine %s: %s", tid, exc)
                 try:
                     closed = await db.close_open_cycle_logs(self._db_conn, tid)
                     if closed:
@@ -1405,6 +1414,15 @@ class Scheduler:
         # locks clear in milliseconds) before giving up and surfacing the error
         # to container logs and the UI Events feed. (Issue #286)
         for attempt in range(1, _TICK_MAX_ATTEMPTS + 1):
+            # An engine the scheduler has since dropped or replaced (a DB
+            # restore, a removed thermostat) is never ticked: nothing would
+            # supervise what it started (#785). Checked on every attempt so a
+            # retry that wakes after a restore does not tick the old engine
+            # against the restored database. ``retire()`` covers the same case
+            # inside the engine; this keeps the scheduler from even trying.
+            if self._engines.get(tid) is not engine:
+                log.debug("Skipping tick for %s — engine no longer current", tid)
+                return
             try:
                 rooms = await db.get_rooms_for_thermostat(self._db_conn, tid)
                 await engine.load_room_sensors(self._db_conn, [r.id for r in rooms])
