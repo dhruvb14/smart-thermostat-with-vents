@@ -38,6 +38,13 @@ async function gotoThermostats(page: Page) {
   await page.goto("/thermostats");
   await page.waitForSelector(".loading", { state: "detached", timeout: 15_000 });
   await page.waitForLoadState("networkidle");
+  // A section taller than the viewport (Eco, Vacation and Fan on the 3x
+  // mobile projects) makes the element screenshot scroll, and the sticky
+  // top nav then paints over a different strip of the section on each
+  // capture, so two consecutive shots never match. Unpinning the nav is
+  // invisible in every capture here: the full-page shots start at the top,
+  // where a static nav sits exactly where the sticky one did.
+  await page.addStyleTag({ content: ".nav { position: static !important; }" });
 }
 
 /** The Downstairs card: the `.card` that holds its friendly-name input. */
