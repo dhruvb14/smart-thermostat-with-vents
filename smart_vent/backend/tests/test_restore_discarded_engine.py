@@ -185,7 +185,14 @@ class TestRestoreRace:
             listener_tasks.append(
                 asyncio.create_task(sched._on_state_change(THERMO, {"state": "cool"}))
             )
-            await asyncio.sleep(0)  # let the listener reach the engine lock
+            # Hold the lock until the listener's tick is queued on it, as when
+            # HA answers before the abort returns. A bare sleep(0) let the
+            # restore close the connection first, so the listener failed its
+            # first read and the retry's map check stopped it: the test passed
+            # without ever reaching the retired flag.
+            async with asyncio.timeout(5):
+                while not old._lock._waiters:
+                    await asyncio.sleep(0.01)
 
         old._abort_cycle = abort_that_echoes_a_state_change
 
