@@ -16,8 +16,8 @@ off, the engine behaves exactly as it did before this feature existed.
 ## Requires an outside-temperature sensor
 
 Eco Mode is entirely driven by the outdoor temperature, so **it cannot be turned
-on until the house-wide outside-temperature entity is configured** (set it at the
-top of the Thermostats page). The UI disables the Eco toggle until then, and the
+on until the house-wide outside-temperature entity is configured** (set it under
+**House-wide settings** at the top of the Thermostats page). The UI disables the Eco toggle until then, and the
 API rejects enabling it without a sensor.
 
 If you do not have a physical outdoor thermometer in Home Assistant, add a free

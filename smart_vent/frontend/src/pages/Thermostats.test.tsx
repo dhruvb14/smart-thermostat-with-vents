@@ -77,6 +77,11 @@ const cardsSettled = async (name = "Main HVAC") => {
   }
 };
 
+// Every section starts collapsed (#786); tests that look into a section, or
+// assert what is visible, open them all first.
+const expandAll = async () =>
+  fireEvent.click(await screen.findByRole("button", { name: "Expand all" }));
+
 describe("Thermostats Page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -641,12 +646,15 @@ describe("Thermostats Page", () => {
   });
 
   it("clears the cooling lockout when the field is emptied", async () => {
+    vi.mocked(api.getThermostats).mockResolvedValue([
+      { ...mockThermostats[0], cooling_lockout_below_f: 55 },
+    ]);
     vi.mocked(api.updateThermostat).mockResolvedValue({} as api.ThermostatConfig);
     render(<Thermostats />);
     await cardsSettled();
 
     const lockoutInput = await screen.findByLabelText(/Cooling lockout/i);
-    fireEvent.change(lockoutInput, { target: { value: "55" } });
+    expect(lockoutInput).toHaveValue(55);
     fireEvent.change(lockoutInput, { target: { value: "" } });
 
     const card = lockoutInput.closest(".card") as HTMLElement;
@@ -728,6 +736,7 @@ describe("Thermostats Page — vacation mode selector", () => {
   it("shows helper text for single setpoint mode", async () => {
     render(<Thermostats />);
     await screen.findByLabelText(/Vacation HVAC mode/i);
+    await expandAll();
     // Issue #638: the hold parks in a recovered direction rather than
     // commanding the HVAC off; this phrase is unique to the single-setpoint
     // branch (the range branch describes a bare heat_cool range instead).
@@ -742,6 +751,7 @@ describe("Thermostats Page — vacation mode selector", () => {
     ]);
     render(<Thermostats />);
     await screen.findByLabelText(/Vacation HVAC mode/i);
+    await expandAll();
     expect(screen.getAllByText(/Test auto mode/i).length).toBeGreaterThan(0);
     // Anchor on prose that ONLY the range branch renders. The previous
     // /heat_cool.*auto/i matched the <option>Range (heat_cool / auto)</option>
@@ -771,6 +781,7 @@ describe("Thermostats Page — vacation mode selector", () => {
       thermostat_state: {},
     });
     render(<Thermostats />);
+    await expandAll();
     const testBtn = await screen.findByRole("button", { name: /Test auto mode/i });
     fireEvent.click(testBtn);
     await waitFor(() => expect(api.testVacationMode).toHaveBeenCalledWith("climate.test"));
@@ -782,12 +793,15 @@ describe("Thermostats Page — vacation mode selector", () => {
     vi.mocked(api.updateThermostat).mockResolvedValue({} as api.ThermostatConfig);
     render(<Thermostats />);
     await screen.findByLabelText(/Vacation HVAC mode/i);
+    await expandAll();
 
     const toggle = screen.getByLabelText(/Run per-room safety cycles during vacation/i);
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
-    // The single-setpoint hint points at the per-room control below it.
-    expect(screen.getByText(/only mode that can also watch each room/i)).toBeVisible();
+    // The single-setpoint hint (behind its More) points at the per-room control.
+    const ref = screen.getByText(/only mode that can also watch each room/i);
+    (ref.closest("details") as HTMLDetailsElement).open = true;
+    expect(ref).toBeVisible();
 
     fireEvent.click(toggle);
     const card = toggle.closest(".card") as HTMLElement;
@@ -804,6 +818,7 @@ describe("Thermostats Page — vacation mode selector", () => {
     ]);
     render(<Thermostats />);
     await screen.findByLabelText(/Vacation HVAC mode/i);
+    await expandAll();
 
     expect(screen.getByLabelText(/Run per-room safety cycles during vacation/i)).toBeDisabled();
     // The range hint must warn that sensing falls back to the thermostat's own
@@ -827,6 +842,7 @@ describe("Thermostats Page — vacation mode selector", () => {
     });
     vi.mocked(api.revertVacationTest).mockResolvedValue({ ok: true });
     render(<Thermostats />);
+    await expandAll();
     const testBtn = await screen.findByRole("button", { name: /Test auto mode/i });
     fireEvent.click(testBtn);
     const revertBtn = await screen.findByRole("button", { name: /Revert test/i });
@@ -1037,6 +1053,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
     vi.mocked(api.setSensorStaleness).mockResolvedValue({ stale_after_min: 45 });
     render(<Thermostats />);
 
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     // The card gates its input on getSensorStaleness(), so the field only exists
     // once the fetched value has landed — hence no waitFor. This is the ordinary
@@ -1061,6 +1078,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
 
     // The failed GET must still clear the gate — leave it set and the card is a
     // permanent spinner, which is what this findByLabelText would catch (#600).
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     expect(input.value).toBe("30");
     // …and the 30 must not pass itself off as the configured threshold: an
@@ -1084,6 +1102,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
     );
     render(<Thermostats />);
 
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     const card = input.closest(".card") as HTMLElement;
     fireEvent.click(within(card).getByRole("button", { name: /^Save$/i }));
@@ -1163,6 +1182,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
     await act(async () => {
       settlers[1]({ stale_after_min: 120 });
     });
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     expect(input.value).toBe("120");
 
@@ -1206,6 +1226,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
     vi.mocked(api.setSensorStaleness).mockResolvedValue({ stale_after_min: 91 });
     render(<Thermostats />);
 
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "90" } });
     const card = input.closest(".card") as HTMLElement;
@@ -1222,6 +1243,7 @@ describe("Thermostats Page — Sensor-staleness threshold (Issue #211)", () => {
     vi.mocked(api.setSensorStaleness).mockRejectedValue(new Error("nope"));
     render(<Thermostats />);
 
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     expect(input.value).toBe("30");
     fireEvent.change(input, { target: { value: "42" } });
@@ -1345,6 +1367,10 @@ describe("Thermostats Page — Eco Mode (#404)", () => {
     expect(ecoToggle.checked).toBe(true);
 
     const card = ecoToggle.closest(".card") as HTMLElement;
+    // The Save bar appears once the card has an edit (#786).
+    fireEvent.change(within(card).getByLabelText(/^Friendly name/), {
+      target: { value: "Main HVAC 2" },
+    });
     fireEvent.click(within(card).getByText("Save changes"));
 
     expect(await screen.findByText(/before enabling Eco Mode/i)).toBeInTheDocument();
@@ -1599,8 +1625,11 @@ describe("Thermostats Page — fan after cycles and circulation (#779)", () => {
   it("reads the card's own thermostat for its fan modes", async () => {
     render(<Thermostats />);
     await cardsSettled();
+    await expandAll();
     expect(api.getEntityStates).toHaveBeenCalledWith(["climate.test"]);
-    expect(screen.getByText("Fan — run after cycles and circulate air")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("thermo-section-fan")).getByRole("button", { name: /^Fan/ })
+    ).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "auto" })).toBeInTheDocument();
   });
 

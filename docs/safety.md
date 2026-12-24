@@ -82,7 +82,7 @@ The engine refreshes the threshold at the start of each tick, so changes from th
 
 - **Dashboard** — a top-of-page banner appears the moment any configured room sensor crosses the threshold, listing each affected room and entity with its age. The banner disappears as soon as every sensor is fresh again.
 - **Rooms page** — each room card carries a small orange "stale sensor" badge with a hover-tooltip naming each stale entity and how long it's been silent.
-- **Thermostats page** — a "Sensor-staleness threshold" card lets you tune the value to your sensor population.
+- **Thermostats page** — a "Sensor-staleness threshold" card under **House-wide settings** lets you tune the value to your sensor population.
 - **Event log** — the first tick a sensor crosses into staleness, the engine writes a `warning` event naming the entity and its age; further warnings for that same sensor are suppressed until it reports again, at which point a recovery `info` event is logged.
 
 > The outdoor sensor used by the cooling lockout is read separately and is **not** gated by this staleness check — it serves analytics that tolerate slow updates (a weather entity may report hourly). The cooling lockout's existing fail-open behavior already covers a missing reading.

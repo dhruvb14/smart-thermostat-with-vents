@@ -2,6 +2,29 @@
 
 Per-thermostat configuration controls how aggressively Plenum drives the HVAC and what safety limits apply. These live on the **Thermostats** page.
 
+## Page layout
+
+Every thermostat card starts collapsed to one row: its name, entity id, a summary (rooms, setpoint range, Eco and Fan on or off), its first warning, and the Remove button. Click the name to open the card. An open card shows the friendly name and default presence temp at the top, and everything else sits in collapsible sections. Every section also starts collapsed, and its header shows a one-line summary of the current values, so the collapsed page works as an overview (#786).
+
+| Section | What is in it |
+|---|---|
+| **House-wide settings** | One per page, above the cards: the outside-temperature sensor and the sensor-staleness threshold. |
+| **Setpoint limits** | Min / max setpoint, deadband, overshoot delta. |
+| **Equipment protection** | Min cycle runtime, min compressor off-time, redirect surplus air, cooling lockout. |
+| **Airflow floor** | Total vent count, bypass damper, minimum open fraction. |
+| **Eco Mode** | The Eco toggle, the cooling and heating drift and threshold fields (one row each), the hysteresis band, and the worked examples (behind **Worked examples**). See [Eco Mode](./eco-mode.md). |
+| **Vacation hold** | Vacation HVAC mode, per-room safety cycles, the auto-mode test, and [welcome home](#welcome-home). |
+| **Fan** | Fan run after cycles and idle circulation. See [Fan](#fan). |
+| **Advanced** | Cycle timeout, max vent closed, abort when thermostat unavailable, drift correction interval. |
+
+- **Warnings stay visible.** A section with a problem shows an orange chip on its header even when collapsed, for example *Airflow floor not set* or *Needs an outside sensor* (Eco on, or a cooling lockout, with no outside sensor configured). A collapsed card shows its first warning on its summary row, and an *Edited* chip if it has unsaved changes.
+- **Expand all / Collapse all** in the page header opens every card and section on the page, or returns the page to its collapsed starting state.
+- **Saving.** There is still one Save per thermostat. While a card has unsaved edits, each section you changed shows an *Edited* chip and a bar at the bottom of the card names those sections, with **Discard** and **Save changes**. The bar stays on screen while you scroll through that card. Errors and the *Saved!* confirmation show in the same bar.
+- **Deep links.** `#thermostat-<entity id>-<section>` (for example `/thermostats#thermostat-climate.upstairs-eco`) opens that section (and its card) and scrolls to it, and `#thermostats-house` does the same for House-wide settings. Section ids: `limits`, `protection`, `airflow`, `eco`, `vacation`, `fan`, `advanced`.
+- Long help texts show their first sentence, with the rest behind a **More** link.
+
+Open and closed cards and sections are not remembered between visits.
+
 ## Settings reference
 
 | Setting | Default | What it does |

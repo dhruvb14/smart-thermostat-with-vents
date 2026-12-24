@@ -27,6 +27,7 @@ import {
   fanFeatureOn,
 } from "../fan";
 import Alert from "./Alert";
+import { MoreHint } from "./CollapsibleSection";
 import EntityPicker from "./EntityPicker";
 import { ZoneHint } from "./Time";
 
@@ -257,13 +258,15 @@ export default function FanSettings({
       </div>
       <div className="form-hint">
         When a heating or cooling cycle ends, keep the fan running for this long to move the heat or
-        cold still in the furnace, coil and ducts into the house. 0 = off. A room the extra air
-        would push past its target has its vents held closed for the rest of the run, as far as the
-        airflow floor allows; if a room at the edge of its comfort band cannot be held, the run
-        stops early. Running the fan after cooling also blows the water left on the coil back into
-        the house, so that run is skipped, or stopped, once indoor humidity reaches the limit. Leave
-        the limit blank for none.
+        cold still in the furnace, coil and ducts into the house. 0 = off.
       </div>
+      <MoreHint>
+        A room the extra air would push past its target has its vents held closed for the rest of
+        the run, as far as the airflow floor allows; if a room at the edge of its comfort band
+        cannot be held, the run stops early. Running the fan after cooling also blows the water left
+        on the coil back into the house, so that run is skipped, or stopped, once indoor humidity
+        reaches the limit. Leave the limit blank for none.
+      </MoreHint>
       {sensorId === null && facts?.humidity != null && (
         <div className="form-hint" data-testid="fan-humidity-now">
           {`This thermostat reads ${Math.round(facts.humidity)}% indoor humidity right now.`}
@@ -316,11 +319,13 @@ export default function FanSettings({
         </div>
       )}
       <div className="form-hint">
-        The limit reads the thermostat&rsquo;s own humidity unless you pick a sensor. Pick one if
-        the thermostat reports none, or if you have one at the main return, which reads the whole
-        house&rsquo;s air. If a picked sensor stops reporting, the fan does not run after cooling
-        until it reports again.
+        The limit reads the thermostat&rsquo;s own humidity unless you pick a sensor.
       </div>
+      <MoreHint>
+        Pick one if the thermostat reports none, or if you have one at the main return, which reads
+        the whole house&rsquo;s air. If a picked sensor stops reporting, the fan does not run after
+        cooling until it reports again.
+      </MoreHint>
 
       <div className="text-sm" style={SUBHEAD_STYLE}>
         Air circulation
@@ -432,11 +437,13 @@ export default function FanSettings({
       </label>
       <div className="form-hint">
         When neither a cycle nor the fan has run for the idle time, run the fan on its own for this
-        long to even out the rooms and keep the air moving. 0 = off. It never runs during quiet
-        hours (house time; overnight windows such as 22:00 to 07:00 work), while the thermostat is
-        off, or during vacation unless ticked. Rooms the mixing would push past their target are
-        held closed the same way.
+        long to even out the rooms and keep the air moving. 0 = off.
       </div>
+      <MoreHint>
+        It never runs during quiet hours (house time; overnight windows such as 22:00 to 07:00
+        work), while the thermostat is off, or during vacation unless ticked. Rooms the mixing would
+        push past their target are held closed the same way.
+      </MoreHint>
 
       <div className="text-sm" style={SUBHEAD_STYLE}>
         What runs the fan
@@ -497,12 +504,15 @@ export default function FanSettings({
       )}
       <div className="form-hint">
         Plenum switches the thermostat&rsquo;s fan to this mode for each run, then back to the mode
-        it found, usually auto. If Home Assistant cannot set this thermostat&rsquo;s fan, or
-        something else runs the blower (a relay on the fan wire, or a helper an automation follows),
-        pick that switch instead: each run turns it on and, at the end, off. Pick the switch for the
-        furnace or air handler blower, not a ceiling fan. If you change the fan yourself during a
-        run, Plenum leaves your choice alone. A cycle starting always ends the run first.
+        it found, usually auto.
       </div>
+      <MoreHint>
+        If Home Assistant cannot set this thermostat&rsquo;s fan, or something else runs the blower
+        (a relay on the fan wire, or a helper an automation follows), pick that switch instead: each
+        run turns it on and, at the end, off. Pick the switch for the furnace or air handler blower,
+        not a ceiling fan. If you change the fan yourself during a run, Plenum leaves your choice
+        alone. A cycle starting always ends the run first.
+      </MoreHint>
     </div>
   );
 }

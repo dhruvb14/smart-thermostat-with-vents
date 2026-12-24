@@ -99,6 +99,8 @@ test.describe(`Temperature round-trip (PLENUM_TEMP_UNIT=${UNIT})`, () => {
     const card = page
       .locator(idSel("name"))
       .locator("xpath=ancestor::*[contains(@class,'card')][1]");
+    // Every section starts collapsed (#786); open them all before typing.
+    await page.getByRole("button", { name: "Expand all" }).click();
 
     await page.locator(idSel("default_temp")).fill(DEFAULT_TEMP);
     await page.locator(idSel("min_setpoint")).fill(MIN_SETPOINT);
@@ -319,6 +321,8 @@ test.describe(`Temperature round-trip (PLENUM_TEMP_UNIT=${UNIT})`, () => {
     const card = page
       .locator(idSel("name"))
       .locator("xpath=ancestor::*[contains(@class,'card')][1]");
+    // Every section starts collapsed (#786); open them all before typing.
+    await page.getByRole("button", { name: "Expand all" }).click();
 
     for (const [key, value] of Object.entries(ECO_VALUES)) {
       await page.locator(idSel(key)).fill(value);

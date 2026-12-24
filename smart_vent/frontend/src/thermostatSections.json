@@ -1,0 +1,10 @@
+[
+  { "id": "house", "title": "House-wide settings", "scope": "page" },
+  { "id": "limits", "title": "Setpoint limits", "scope": "card" },
+  { "id": "protection", "title": "Equipment protection", "scope": "card" },
+  { "id": "airflow", "title": "Airflow floor", "scope": "card" },
+  { "id": "eco", "title": "Eco Mode", "scope": "card" },
+  { "id": "vacation", "title": "Vacation hold", "scope": "card" },
+  { "id": "fan", "title": "Fan", "scope": "card" },
+  { "id": "advanced", "title": "Advanced", "scope": "card" }
+]

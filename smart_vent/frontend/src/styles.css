@@ -642,6 +642,189 @@ body {
   gap: 1rem;
 }
 
+/* ── Collapsible sections (Thermostats page, #786) ── */
+.tsec {
+  border-top: 1px solid var(--gray-200);
+  /* A deep link scrolls the section to the top; keep it clear of the sticky nav. */
+  scroll-margin-top: 4.5rem;
+}
+.tsec-heading {
+  margin: 0;
+  font: inherit;
+}
+/* Chevron | title | summary | chips. The title column has a fixed width so
+   every summary on a card starts at the same x. */
+.tsec-toggle {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 14rem) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.8rem 0.25rem;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--gray-900);
+}
+.tsec-toggle:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.tsec-chevron {
+  color: var(--gray-600);
+}
+.tsec-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.tsec-summary {
+  min-width: 0;
+  font-size: 0.82rem;
+  color: var(--gray-600);
+}
+.tsec-chips {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.tsec-panel {
+  padding: 0.25rem 0.25rem 1.25rem 1.6rem;
+}
+/* Thermostat card header: the name toggle and the action buttons share one
+   row on every screen width, so Remove never drops onto a line of its own. */
+.tsec-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.tsec-card {
+  margin-bottom: 1rem;
+}
+/* A collapsed card is one row, as compact as the House-wide row above it. */
+.tsec-card.is-collapsed {
+  padding-top: 0.9rem;
+  padding-bottom: 0.9rem;
+}
+/* Same columns (and side padding) as a section header, so the card summary
+   lines up with the House-wide summary and with every other card. */
+.tsec-card-head .tsec-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: start;
+  padding: 0 0.25rem;
+}
+.tsec-card-head .tsec-chevron {
+  margin-top: 0.35rem;
+}
+.tsec-card-head .tsec-summary {
+  margin-top: 0.2rem;
+}
+.tsec-card-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tsec-card-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.tsec-card-actions > .btn {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .tsec-toggle,
+  .tsec-card-head .tsec-toggle {
+    grid-template-columns: 14px minmax(0, 1fr);
+  }
+  .tsec-summary,
+  .tsec-chips {
+    grid-column: 2;
+  }
+  .tsec-chips {
+    justify-content: flex-start;
+  }
+  .tsec-panel {
+    padding-left: 0.25rem;
+  }
+  .tsec-card-actions {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
+/* House-wide settings: one card, its two settings separated by a rule. */
+.tsec-house {
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  margin-bottom: 1rem;
+}
+.tsec-house > .tsec {
+  border-top: none;
+}
+.tsec-sub + .tsec-sub {
+  border-top: 1px solid var(--gray-200);
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+}
+.tsec-sub-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--gray-900);
+}
+/* Number fields in rows. Each field is a subgrid over four rows (label,
+   input, hint, More), so when one label wraps to two lines every input in
+   that row still lines up. */
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.field-grid > .form-group {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  margin-bottom: 0;
+}
+.field-grid > .form-group > .form-label {
+  align-self: end;
+}
+.tsec-save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0.5rem -1.25rem -1.25rem;
+  padding: 0.75rem 1.25rem;
+  background: var(--gray-50);
+  border-top: 1px solid var(--gray-200);
+  border-radius: 0 0 var(--radius) var(--radius);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+}
+.tsec-save-msg {
+  flex: 1 1 14rem;
+  font-size: 0.85rem;
+  color: var(--gray-700);
+}
+.more-hint {
+  margin-top: 0.2rem;
+}
+.more-hint > summary {
+  cursor: pointer;
+  color: var(--blue-text);
+  width: fit-content;
+}
+.more-hint-body {
+  margin-top: 0.3rem;
+}
+
 /* ── Room active status row ── */
 .room-status-row {
   display: flex;

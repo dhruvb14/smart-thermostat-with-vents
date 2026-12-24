@@ -67,6 +67,13 @@ const cardsSettled = async (name: string | RegExp = "Main HVAC") => {
 };
 
 const cardOf = (el: HTMLElement) => el.closest(".card") as HTMLElement;
+// Every section starts collapsed (#786); these tests reach into all of them.
+const expandAll = async () =>
+  fireEvent.click(await screen.findByRole("button", { name: "Expand all" }));
+// The Save bar shows only while a card has edits (#786), so a test that just
+// wants a save to happen makes a harmless edit first.
+const editCard = (card: HTMLElement) =>
+  fireEvent.change(within(card).getByLabelText(/^Total vent count$/), { target: { value: "13" } });
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -259,6 +266,7 @@ describe("Thermostats — card failure paths", () => {
     await cardsSettled();
 
     const card = cardOf(await screen.findByLabelText(/^Total vent count$/));
+    editCard(card);
     fireEvent.click(within(card).getByText("Save changes"));
 
     expect(await screen.findByText("min_setpoint out of range")).toBeInTheDocument();
@@ -271,6 +279,7 @@ describe("Thermostats — card failure paths", () => {
     await cardsSettled();
 
     const card = cardOf(await screen.findByLabelText(/^Total vent count$/));
+    editCard(card);
     fireEvent.click(within(card).getByText("Save changes"));
 
     expect(await screen.findByText("Save failed")).toBeInTheDocument();
@@ -329,6 +338,7 @@ describe("Thermostats — the Saved! badge", () => {
     await cardsSettled();
 
     const card = cardOf(await screen.findByLabelText(/^Total vent count$/));
+    editCard(card);
     fireEvent.click(within(card).getByText("Save changes"));
     await within(card).findByText("Saved!");
 
@@ -527,7 +537,7 @@ describe("Thermostats — numeric coercion", () => {
     // cycle_timeout_hours = 2 → the ceiling is 120 min, and the hint says so.
     const drift = screen.getByLabelText(/Drift correction interval/i);
     expect(drift).toHaveAttribute("max", "120");
-    expect(screen.getByText(/Cannot exceed the cycle timeout \(\s*120 min\)/)).toBeInTheDocument();
+    expect(screen.getByText(/At most the cycle timeout \(\s*120 min\)/)).toBeInTheDocument();
 
     fireEvent.change(drift, { target: { value: "9999" } });
     expect(drift).toHaveValue(120);
@@ -562,6 +572,7 @@ describe("Thermostats — vacation auto-mode test failures", () => {
   it("badges a failed test in red with the backend's message", async () => {
     vi.mocked(api.testVacationMode).mockRejectedValue(new Error("heat_cool unsupported"));
     render(<Thermostats />);
+    await expandAll();
 
     fireEvent.click(await screen.findByRole("button", { name: /Test auto mode/i }));
 
@@ -575,6 +586,7 @@ describe("Thermostats — vacation auto-mode test failures", () => {
   it("falls back to a generic message when the test rejects with a non-Error", async () => {
     vi.mocked(api.testVacationMode).mockRejectedValue("nope");
     render(<Thermostats />);
+    await expandAll();
 
     fireEvent.click(await screen.findByRole("button", { name: /Test auto mode/i }));
     expect(await screen.findByText("Error: Test failed")).toBeInTheDocument();
@@ -589,6 +601,7 @@ describe("Thermostats — vacation auto-mode test failures", () => {
     });
     vi.mocked(api.revertVacationTest).mockRejectedValue(new Error("thermostat offline"));
     render(<Thermostats />);
+    await expandAll();
 
     fireEvent.click(await screen.findByRole("button", { name: /Test auto mode/i }));
     const revert = await screen.findByRole("button", { name: /Revert test/i });
@@ -612,6 +625,7 @@ describe("Thermostats — vacation auto-mode test failures", () => {
     });
     vi.mocked(api.revertVacationTest).mockRejectedValue(0);
     render(<Thermostats />);
+    await expandAll();
 
     fireEvent.click(await screen.findByRole("button", { name: /Test auto mode/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Revert test/i }));
@@ -628,6 +642,7 @@ describe("Thermostats — sensor-staleness input", () => {
     vi.mocked(api.setSensorStaleness).mockResolvedValue({ stale_after_min: 30 });
     render(<Thermostats />);
 
+    await expandAll();
     const input = (await screen.findByLabelText(/^Minutes$/i)) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "" } });
     expect(input).toHaveValue(0);
