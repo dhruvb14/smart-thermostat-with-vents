@@ -195,6 +195,12 @@ class CycleEngine:
         # trigger updates read the snapshot, never the live flag.
         self._cycle_eco_suspended: bool = False
         self._lock = asyncio.Lock()
+        # Set by ``retire()`` once the scheduler has dropped this engine (a DB
+        # restore or a removed thermostat). A retired engine is no longer in
+        # ``Scheduler._engines``, so nothing would ever tick it again: any
+        # cycle or fan run it started would be left unsupervised (#785).
+        # ``tick()`` and ``handle_presence()`` return at once when it is set.
+        self._retired = False
 
         # Last setpoint value successfully sent to HA; used by reconciliation to
         # detect external changes to the thermostat setpoint.
@@ -442,6 +448,8 @@ class CycleEngine:
     async def tick(self, conn: aiosqlite.Connection) -> None:
         """Main entry point — called by scheduler every 60s or on state change."""
         async with self._lock:
+            if self._retired:
+                return
             # Observe BEFORE the tick too: a tick that ends the cycle would
             # otherwise hide whether the HVAC was still heating/cooling.
             self._fan.observe()
@@ -467,6 +475,8 @@ class CycleEngine:
     async def handle_presence(self, conn: aiosqlite.Connection, room: Room) -> None:
         """Called externally when a presence sensor fires for a room in this zone."""
         async with self._lock:
+            if self._retired:
+                return
             await self._on_presence(conn, room)
 
     async def force_abort(self, conn: aiosqlite.Connection, reason: str) -> None:
@@ -483,6 +493,34 @@ class CycleEngine:
                 await self._abort_cycle(conn, reason=reason)
             # A forced abort never purges, and any fan run ends with it.
             await self._fan.force_end(conn, reason)
+
+    @property
+    def retired(self) -> bool:
+        """True once ``retire()`` has run: the engine ignores every tick."""
+        return self._retired
+
+    async def retire(self, conn: aiosqlite.Connection, reason: str) -> None:
+        """Abort like ``force_abort``, then stop this engine for good (#785).
+
+        The scheduler calls this when it is about to drop the engine: before
+        a DB restore swaps the file, and when a thermostat's last room is
+        removed. The abort and the flag are set in one critical section, so a
+        tick that was waiting on the lock — an HA state change caused by the
+        abort's own setpoint restore, a presence event, an API kick, or a
+        tick retry that wakes up after the swap — finds the engine retired
+        and returns without starting a cycle or a fan run that no engine
+        would ever end. It is idempotent, and the engine is retired even when
+        the abort raises: the caller drops it either way.
+        """
+        async with self._lock:
+            if self._retired:
+                return
+            try:
+                if self._state != CycleState.IDLE:
+                    await self._abort_cycle(conn, reason=reason)
+                await self._fan.force_end(conn, reason)
+            finally:
+                self._retired = True
 
     def get_zone_status(self) -> ZoneStatus:
         """Return a snapshot of the current zone status (no DB call needed)."""

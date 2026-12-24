@@ -140,13 +140,14 @@ class TestSyncEngines:
         await sched._sync_engines()
         engine = sched._engines[THERMO_A]
         engine._state = CycleState.RUNNING
-        engine.force_abort = AsyncMock()
+        # Removal retires the engine (#785): abort + never tick again.
+        engine.retire = AsyncMock()
 
         await db.delete_room(conn, "r1")
         await sched._sync_engines()
 
-        engine.force_abort.assert_called_once()
-        assert engine.force_abort.call_args.kwargs.get("reason")
+        engine.retire.assert_called_once()
+        assert engine.retire.call_args.kwargs.get("reason")
         assert THERMO_A not in sched._engines
         await conn.close()
 
@@ -1407,12 +1408,12 @@ class TestReloadDbRebuildsEngines:
 
         old_engine = sched._engines[THERMO_A]
         old_engine._state = CycleState.RUNNING
-        old_engine.force_abort = AsyncMock()
+        old_engine.retire = AsyncMock()
 
         await sched.reload_db()
 
-        # The pre-swap engine was aborted against the old world...
-        old_engine.force_abort.assert_awaited_once()
+        # The pre-swap engine was aborted and retired against the old world...
+        old_engine.retire.assert_awaited_once()
         # ...and the map was rebuilt from the restored data with a NEW engine.
         assert THERMO_A in sched._engines
         assert sched._engines[THERMO_A] is not old_engine
@@ -1428,7 +1429,7 @@ class TestReloadDbRebuildsEngines:
 class TestReloadDbAbortFailure:
     @pytest.mark.asyncio
     async def test_engine_abort_failure_does_not_block_reload(self):
-        """A failing force_abort during restore must be logged and swallowed —
+        """A failing abort during restore must be logged and swallowed —
         the reload must still swap connections and clear the engine map."""
         sched = _make_scheduler()
         conn = await _setup_db()
@@ -1437,11 +1438,11 @@ class TestReloadDbAbortFailure:
         await _insert_room(conn, "r1", "Room 1", THERMO_A)
         await sched._sync_engines()
         engine = sched._engines[THERMO_A]
-        engine.force_abort = AsyncMock(side_effect=RuntimeError("db is gone"))
+        engine.retire = AsyncMock(side_effect=RuntimeError("db is gone"))
 
         await sched.reload_db()
 
-        engine.force_abort.assert_awaited_once()
+        engine.retire.assert_awaited_once()
         assert sched._db_conn is not conn  # fresh connection
         # Engines were rebuilt from the (empty) restored DB.
         assert sched._engines == {}
@@ -1546,7 +1547,7 @@ class TestEngineRemovalFailureResilience:
         await _insert_room(conn, "r1", "Room 1", THERMO_A)
         await sched._sync_engines()
         engine = sched._engines[THERMO_A]
-        engine.force_abort = AsyncMock(side_effect=RuntimeError("abort boom"))
+        engine.retire = AsyncMock(side_effect=RuntimeError("abort boom"))
 
         await db.delete_room(conn, "r1")
         with patch.object(
@@ -1860,6 +1861,8 @@ class TestTickEventLoggerFailure:
         engine = MagicMock()
         engine.load_room_sensors = AsyncMock()
         engine.tick = AsyncMock(side_effect=RuntimeError("tick boom"))
+        # Only the scheduler's current engine is ticked (#785).
+        sched._engines[THERMO_A] = engine
 
         with (
             patch("backend.scheduler._TICK_RETRY_BACKOFF_S", 0),

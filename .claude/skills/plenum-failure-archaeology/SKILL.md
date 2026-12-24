@@ -611,6 +611,24 @@ upload written beside `app.db`, reopens; `_reload_lock` holds the tick off; a
 failed swap reopens the old DB. Regression tests (`test_restore_wal.py`)
 restore a backup OLDER than live data while the WAL holds frames. Settled.
 
+**#785 — restore could leave a cycle or fan run on a discarded engine.**
+#783's `_reload_lock` holds off only the 60 s `_tick_all`; the climate
+state-change listener, presence events, `kick_thermostat` and
+`_reset_and_reevaluate` tick engines without it (taking it there deadlocks —
+`asyncio.Lock` is not reentrant and `_reset_and_reevaluate` runs inside
+`_tick_all`). The restore's abort restores the setpoint through HA, HA echoes
+a climate state change, and that tick ran on the old engine as soon as the
+abort released its lock — free to start a cycle or fan run on an engine about
+to leave `_engines`, never to be ticked again. A tick retry sleeping through
+the swap had the same effect against the restored DB. Fix:
+`CycleEngine.retire()` aborts and sets `_retired` in one critical section
+(`tick()` / `handle_presence()` return at once when set; set even if the
+abort raises), used by `reload_db` and the thermostat-removal branch;
+`_tick_engine` also skips any engine that is no longer `_engines.get(tid)`,
+checked on every retry. System/dev toggles still use `force_abort` — they
+re-tick the same engine on purpose. Tests: `test_restore_discarded_engine.py`
+fires the state change while the restore's abort is in flight. Settled.
+
 **#89 — rename to Plenum.** DB migrated `flair.db` → `app.db` via one-shot
 startup rename; the **add-on slug stayed `flair_replacement` on purpose**
 (changing it orphans every install's data dir) and the GitHub repo name
