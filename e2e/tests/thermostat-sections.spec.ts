@@ -44,7 +44,13 @@ async function gotoThermostats(page: Page) {
   // capture, so two consecutive shots never match. Unpinning the nav is
   // invisible in every capture here: the full-page shots start at the top,
   // where a static nav sits exactly where the sticky one did.
-  await page.addStyleTag({ content: ".nav { position: static !important; }" });
+  // The section scroll margin (which keeps a deep-linked heading clear of the
+  // sticky nav) would shift the element down by that margin when Playwright
+  // scrolls it into view, clipping its bottom out of the capture. With the nav
+  // unpinned the margin has nothing to clear, so drop it too.
+  await page.addStyleTag({
+    content: ".nav { position: static !important; } .tsec { scroll-margin-top: 0 !important; }",
+  });
 }
 
 /** The Downstairs card: the `.card` that holds its friendly-name input. */
