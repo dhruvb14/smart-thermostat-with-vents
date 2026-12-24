@@ -48,6 +48,7 @@ import { browserZone } from "./time";
 import UnitChangeBanner from "./components/UnitChangeBanner";
 import VacationModeBanner from "./components/VacationModeBanner";
 import EcoSuspendBanner from "./components/EcoSuspendBanner";
+import MisconfiguredSensorsBanner from "./components/MisconfiguredSensorsBanner";
 
 /**
  * Auth gate (#373). Reads the public /api/auth/status probe on mount. When
@@ -550,6 +551,7 @@ export default function App() {
             still rendering above the page title. */}
           <VacationModeBanner />
           <EcoSuspendBanner />
+          <MisconfiguredSensorsBanner />
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/rooms" element={<Rooms />} />

@@ -373,7 +373,7 @@ range-replacing. Needed after a restore or a retention purge.
 | `GET /api/status` | one entry per engine: `thermostat_entity_id`, `cycle_state` (idle/running/…), `hvac_mode`, `hvac_action`, `current_temp`, `setpoint`, `cycle_id`, `cycle_started_at`, per-room `{room_id, avg_temp, vent_states, presence_active}` — all temps °F |
 | `GET /api/system/status` | `{enabled, dev_mode, mcp_enabled}` |
 | `POST /api/ha/states` `{"entity_ids":[…]}` | HA state-cache snapshot; **°C sensor values are normalized to °F** in `numeric` (routes.py `ha_states`, ~2069-2098) — `numeric` is always °F regardless of display unit |
-| `GET /api/sensor-health` | rooms with stale temp sensors (#211): `age_seconds` per sensor, `reason` `stale` or `not_in_cache`; threshold = `sensor_stale_after_min` setting, default 30 min (`SENSOR_STALE_AFTER_MIN`, cycle_engine.py:56). Healthy rooms omitted. |
+| `GET /api/sensor-health` | rooms with stale temp sensors (#211): `age_seconds` per sensor, `reason` `stale` or `not_in_cache`; threshold = `sensor_stale_after_min` setting, default 30 min (`SENSOR_STALE_AFTER_MIN`, cycle_engine.py:56). Since #782 also `ignored_sensors` per room: sensors that are not temperature sensors (humidity, battery, power, K…), with `device_class`, `unit`, `detail`; those are left out of `stale_sensors`. Rooms with neither omitted. |
 | `GET /api/thermostat-health` | unavailable climate entities (#267): `unavailable_seconds`, `abort_after_min`, `cycle_running`. Healthy thermostats omitted. |
 | `GET /api/logs/events` | event_log query (see §2) |
 

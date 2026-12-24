@@ -112,6 +112,13 @@ answered by reading the stored °F value, never by reading the UI.
   tunable via `PUT /api/settings/sensor-staleness`, visible via
   `GET /api/sensor-health`. A stale episode emits a one-per-episode warning
   on the Logs page Events tab.
+- **A non-temperature sensor on the room's list (#782):** a humidity sensor
+  at 44 % once counted as 44 °F (72 °F room read 58 °F). The add route and
+  picker now refuse it and the engine skips one already stored, so after
+  #782 it shows as the app-wide "not measuring temperature" banner and
+  `ignored_sensors` in `GET /api/sensor-health`, not as a wrong reading. On a
+  pre-#782 build, check `SELECT entity_id FROM room_sensors;` against each
+  entity's `device_class` / `unit_of_measurement` in HA.
 - **`temp_offset` (per-room, delta, rooms table):** a large offset can hold a
   room artificially far from target. `SELECT name,temp_offset,deadband_override
   FROM rooms;`

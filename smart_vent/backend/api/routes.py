@@ -38,6 +38,7 @@ from ..models import (
 )
 from ..mqtt.naming import sanitize as _sanitize_name
 from ..scheduler import VACATION_START_LOCKED, VacationConflict
+from ..sensor_kind import not_temperature
 from ..units import delta_to_f as _delta_to_f
 from ..units import from_f as _from_f
 from ..units import from_f_delta as _from_f_delta
@@ -1291,6 +1292,15 @@ async def add_sensor(request: web.Request) -> web.Response:
     body = await request.json()
     if not body.get("entity_id"):
         return error("entity_id required")
+    # A room averages every sensor on this list as a temperature, so a
+    # humidity/battery/power sibling must not get on it (Issue #782). An entity
+    # HA has not reported yet is not judged; the engine re-checks at read time.
+    wrong = not_temperature(request.app["ha"].get_state(body["entity_id"]))
+    if wrong is not None:
+        return error(
+            f"{body['entity_id']} is not a temperature sensor: it {wrong.describe()}. "
+            "Pick a sensor that reports °F or °C."
+        )
     conn = await get_conn(request)
     s = RoomSensor.create(room_id=request.match_info["room_id"], entity_id=body["entity_id"])
     await db.add_room_sensor(conn, s)
@@ -2509,6 +2519,14 @@ async def ha_states(request: web.Request) -> web.Response:
             "schema": {"type": "string"},
             "description": "Only entities whose device_class attribute matches (e.g. 'humidity').",
         },
+        {
+            "name": "temperature_sensor",
+            "schema": {"type": "boolean"},
+            "description": (
+                "'true' keeps only entities that may be a room temperature sensor: no "
+                "device_class other than 'temperature' and no unit other than °F/°C."
+            ),
+        },
     ]
 )
 @response_schema(schemas.HAEntitySchema(many=True))
@@ -2518,6 +2536,7 @@ async def ha_entities(request: web.Request) -> web.Response:
     has_attribute = request.rel_url.query.get("has_attribute")  # e.g. "hvac_action"
     exclude_icon = request.rel_url.query.get("exclude_icon")  # e.g. "mdi:door-open"
     device_class = request.rel_url.query.get("device_class")  # e.g. "humidity"
+    temperature_sensor = request.rel_url.query.get("temperature_sensor") == "true"
     ha = request.app["ha"]
     if domain:
         # Accept comma-separated domains (e.g. "sensor,weather") so the
@@ -2545,6 +2564,10 @@ async def ha_entities(request: web.Request) -> web.Response:
         entities = [
             e for e in entities if e.get("attributes", {}).get("device_class") == device_class
         ]
+    # The Rooms page's temperature-sensor picker (#782): the same rule the
+    # add-sensor write boundary enforces, so a humidity sibling is not offered.
+    if temperature_sensor:
+        entities = [e for e in entities if not_temperature(e) is None]
     result = [
         {
             "entity_id": e["entity_id"],
@@ -3291,8 +3314,12 @@ async def get_sensor_health(request: web.Request) -> web.Response:
     Returns every configured room temperature sensor that has not reported
     within the active staleness threshold, with its age. A Home-Assistant entity
     not in the cache at all is reported with ``age_seconds=null`` so the UI can
-    distinguish "stale" from "never seen". Rooms with no stale sensors are
-    omitted from the response.
+    distinguish "stale" from "never seen".
+
+    A sensor that is not a temperature sensor (Issue #782) is listed under
+    ``ignored_sensors`` instead, with what it measures: the engine leaves it out
+    of the room average whatever its age, so it is not also listed as stale.
+    Rooms with no stale and no ignored sensors are omitted from the response.
     """
     from backend.engine.cycle_engine import SENSOR_STALE_AFTER_MIN
 
@@ -3309,7 +3336,20 @@ async def get_sensor_health(request: web.Request) -> web.Response:
     for room in rooms:
         sensors = await db.get_room_sensors(conn, room.id)
         stale_sensors: list[dict] = []
+        ignored_sensors: list[dict] = []
         for s in sensors:
+            wrong = not_temperature(ha.get_state(s.entity_id))
+            if wrong is not None:
+                ignored_sensors.append(
+                    {
+                        "entity_id": s.entity_id,
+                        "reason": "not_temperature",
+                        "device_class": wrong.device_class,
+                        "unit": wrong.unit,
+                        "detail": wrong.describe(),
+                    }
+                )
+                continue
             age_s = ha.get_state_age_seconds(s.entity_id)
             if age_s is None:
                 # Never seen in the cache — the room never had a fresh reading.
@@ -3328,13 +3368,14 @@ async def get_sensor_health(request: web.Request) -> web.Response:
                         "reason": "stale",
                     }
                 )
-        if stale_sensors:
+        if stale_sensors or ignored_sensors:
             stale_rooms.append(
                 {
                     "room_id": room.id,
                     "room_name": room.name,
                     "thermostat_entity_id": room.thermostat_entity_id,
                     "stale_sensors": stale_sensors,
+                    "ignored_sensors": ignored_sensors,
                 }
             )
     return json_response(
@@ -4612,6 +4653,45 @@ async def set_dev_mode(request: web.Request) -> web.Response:
     enabled = bool(body["dev_mode"])
     await request.app["scheduler"].set_dev_mode(enabled)
     return json_response({"dev_mode": enabled})
+
+
+# Set only in docker-compose.test.yml (like PLENUM_CLOCK_OVERRIDE, #456): the
+# E2E stack's switch for fixtures no real install may create (Issue #782).
+E2E_FIXTURES_ENV = "PLENUM_E2E_FIXTURES"
+
+
+@docs(
+    tags=["system"],
+    summary="Add a room sensor without the temperature check (E2E test stack only)",
+)
+@request_schema(schemas.SeedUncheckedSensorRequestSchema)
+@response_schema(schemas.RoomSensorSchema, code=201)
+@routes.post("/api/dev/seed-unchecked-sensor")
+async def seed_unchecked_sensor(request: web.Request) -> web.Response:
+    """Store a room sensor the way a pre-#782 install has it (Issue #782).
+
+    Before #782, ``POST /api/rooms/{id}/sensors`` accepted any entity, so an
+    upgraded install can carry a humidity sensor on a room's temperature list.
+    The E2E suite needs that state to screenshot the misconfigured-sensor
+    banner, and the add-sensor route now refuses it. This route skips the check
+    and nothing else. It exists only where ``PLENUM_E2E_FIXTURES=1`` (set in
+    ``docker-compose.test.yml`` alone) and answers 404 everywhere else, so no
+    real install, UI or MCP client can use it; it also needs developer mode.
+    """
+    if os.environ.get(E2E_FIXTURES_ENV) != "1":
+        return error("Not found", status=404)
+    if not request.app["scheduler"].get_dev_mode():
+        return error("Developer mode must be enabled to seed fixtures", status=403)
+    body = await request.json()
+    room_id, entity_id = body.get("room_id"), body.get("entity_id")
+    if not room_id or not entity_id:
+        return error("room_id and entity_id required")
+    conn = await get_conn(request)
+    if not await db.get_room(conn, room_id):
+        return error("Room not found", 404)
+    s = RoomSensor.create(room_id=room_id, entity_id=entity_id)
+    await db.add_room_sensor(conn, s)
+    return json_response(s.__dict__, status=201)
 
 
 @docs(tags=["system"], summary="Seed deterministic demo metrics data (dev mode only)")

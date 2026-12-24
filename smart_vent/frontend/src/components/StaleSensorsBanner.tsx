@@ -33,9 +33,12 @@ export default function StaleSensorsBanner() {
     };
   }, []);
 
-  if (!health || health.rooms.length === 0) return null;
+  // A room can be listed for an ignored non-temperature sensor alone (#782);
+  // that one has its own app-wide banner, so only stale sensors count here.
+  const staleRooms = health?.rooms.filter((r) => r.stale_sensors.length > 0) ?? [];
+  if (!health || staleRooms.length === 0) return null;
 
-  const total = health.rooms.reduce((n, r) => n + r.stale_sensors.length, 0);
+  const total = staleRooms.reduce((n, r) => n + r.stale_sensors.length, 0);
 
   return (
     <div
@@ -59,7 +62,7 @@ export default function StaleSensorsBanner() {
         control decisions are not driven by them.
       </div>
       <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.25rem" }}>
-        {health.rooms.map((room) => (
+        {staleRooms.map((room) => (
           <li key={room.room_id} style={{ marginBottom: ".25rem" }}>
             <strong>{room.room_name}</strong>{" "}
             {room.stale_sensors.map((s, i) => (

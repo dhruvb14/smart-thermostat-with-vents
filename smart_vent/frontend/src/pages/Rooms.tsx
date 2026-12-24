@@ -23,6 +23,7 @@ import {
   clearOverride,
   getSensorHealth,
   type StaleSensor,
+  type IgnoredSensor,
   CONTROL_METHOD_LABELS,
   type ControlMethod,
   type Room,
@@ -42,6 +43,7 @@ import { ECO_NUMERIC_FIELDS, type EcoNumericKey } from "../eco";
 import { sanitizeRoomName } from "../roomNames";
 import { formatCountdown } from "../countdown";
 import { HouseTime } from "../components/Time";
+import { notifyStateChanged } from "../stateEvents";
 
 // ---------------------------------------------------------------------------
 // Room create / edit settings — a full-page view (not a modal). The form is
@@ -718,6 +720,7 @@ function EntitySection({
   pickerPlaceholder,
   emptyHint,
   pickerProps,
+  ignored,
   onAdd,
   onRemove,
 }: {
@@ -728,7 +731,9 @@ function EntitySection({
   domain: string;
   pickerPlaceholder: string;
   emptyHint: string;
-  pickerProps?: { hasAttribute?: string; excludeIcon?: string };
+  pickerProps?: { hasAttribute?: string; excludeIcon?: string; temperatureSensor?: boolean };
+  // entity_id → why the engine leaves it out (#782), e.g. "measures humidity in %".
+  ignored?: Record<string, string>;
   onAdd: (id: string) => Promise<void>;
   onRemove: (id: string) => Promise<void>;
 }) {
@@ -748,6 +753,7 @@ function EntitySection({
         placeholder={pickerPlaceholder}
         hasAttribute={pickerProps?.hasAttribute}
         excludeIcon={pickerProps?.excludeIcon}
+        temperatureSensor={pickerProps?.temperatureSensor}
         onSelect={onAdd}
       />
 
@@ -757,14 +763,27 @@ function EntitySection({
         </p>
       ) : (
         <div className="tag-list">
-          {items.map((id) => (
-            <span key={id} className="tag">
-              <span className="font-mono">{id}</span>
-              <button className="tag-remove" title="Remove" onClick={() => onRemove(id)}>
-                ×
-              </button>
-            </span>
-          ))}
+          {items.map((id) => {
+            const why = ignored?.[id];
+            return (
+              <span
+                key={id}
+                className={why ? "tag tag-warning" : "tag"}
+                data-testid={why ? `ignored-sensor-${id}` : undefined}
+                title={
+                  why
+                    ? `Not a temperature sensor: it ${why}. Left out of the room temperature.`
+                    : undefined
+                }
+              >
+                <span className="font-mono">{id}</span>
+                <button className="tag-remove" title="Remove" onClick={() => onRemove(id)}>
+                  ×
+                </button>
+                {why && <span className="tag-warning-reason">⚠ ignored: {why}</span>}
+              </span>
+            );
+          })}
         </div>
       )}
     </div>
@@ -967,20 +986,50 @@ function RoomConfigure({
     id: string;
   } | null>(null);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+  // entity_id → why it is left out of the room average (#782).
+  const [ignored, setIgnored] = useState<Record<string, string>>({});
+
   const sensors = room.sensors?.map((s) => s.entity_id) ?? [];
   const vents = room.vents?.map((v) => v.entity_id) ?? [];
   const presence = room.presence_sensors?.map((p) => p.entity_id) ?? [];
 
+  const loadIgnored = async () => {
+    try {
+      const h = await getSensorHealth();
+      const map: Record<string, string> = {};
+      for (const s of h.rooms.find((r) => r.room_id === room.id)?.ignored_sensors ?? []) {
+        map[s.entity_id] = s.detail;
+      }
+      setIgnored(map);
+    } catch {
+      // Informational only; the page works without it.
+    }
+  };
+
+  useEffect(() => {
+    void loadIgnored();
+    // Keyed on the room only: refresh() below reloads it after every change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.id]);
+
   const refresh = async () => {
     const updated = await getRoom(room.id);
     onRoomUpdated(updated);
+    await loadIgnored();
+    // The app-wide misconfigured-sensor banner (#782) rechecks now.
+    notifyStateChanged("room-sensors");
   };
 
   const wrap = (label: string, fn: (id: string) => Promise<unknown>) => async (id: string) => {
     setBusy(label);
+    setActionError(null);
     try {
       await fn(id);
       await refresh();
+    } catch (e) {
+      // e.g. the add-sensor check refusing a humidity sensor (#782).
+      setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
@@ -1108,14 +1157,22 @@ function RoomConfigure({
         </div>
       )}
 
+      {actionError && (
+        <div className="alert alert-danger" role="alert" data-testid="room-configure-error">
+          {actionError}
+        </div>
+      )}
+
       {/* Entity sections */}
       <div className="card">
         <EntitySection
           title="Temperature Sensors"
-          description="Used to calculate the room's average temperature. Add all sensors in this room. The thermostat's own sensor can optionally be included via Edit settings."
+          description="Used to calculate the room's average temperature. Add all sensors in this room. Only sensors that report a temperature (°F or °C) are offered. The thermostat's own sensor can optionally be included via Edit settings."
           icon="🌡"
           items={sensors}
           domain="sensor"
+          pickerProps={{ temperatureSensor: true }}
+          ignored={ignored}
           pickerPlaceholder="Search temperature sensors (sensor.*)…"
           emptyHint="No sensors added yet — search above to add one."
           onAdd={wrap("Adding sensor…", (id) => addSensor(room.id, id))}
@@ -1205,6 +1262,7 @@ function RoomCard({
   status,
   statusFetchedAt,
   staleSensors,
+  ignoredSensors,
   onConfigure,
   onEdit,
   onDelete,
@@ -1217,6 +1275,7 @@ function RoomCard({
   status: RoomActiveStatus | null;
   statusFetchedAt: number; // Date.now() when status was fetched
   staleSensors: StaleSensor[];
+  ignoredSensors: IgnoredSensor[];
   onConfigure: () => void;
   onEdit: () => void;
   onDelete: () => void;
@@ -1254,7 +1313,10 @@ function RoomCard({
   }, [room.id]);
 
   // Derived live values
+  // A sensor that is not a temperature (#782) is left out, as the engine does.
+  const ignoredIds = new Set(ignoredSensors.map((s) => s.entity_id));
   const temps = sensorIds
+    .filter((id) => !ignoredIds.has(id))
     .map((id) => states[id]?.numeric)
     .filter((v): v is number => v !== null && v !== undefined);
   const avgTemp =
@@ -1289,6 +1351,16 @@ function RoomCard({
               style={{ marginLeft: ".5rem", verticalAlign: "middle", fontSize: ".75rem" }}
             >
               ⚠ {staleSensors.length} stale sensor{staleSensors.length === 1 ? "" : "s"}
+            </span>
+          )}
+          {ignoredSensors.length > 0 && (
+            <span
+              className="badge badge-orange"
+              data-testid={`ignored-badge-${room.id}`}
+              title={ignoredSensors.map((s) => `${s.entity_id}: ${s.detail}`).join("\n")}
+              style={{ marginLeft: ".5rem", verticalAlign: "middle", fontSize: ".75rem" }}
+            >
+              ⚠ {ignoredSensors.length} sensor{ignoredSensors.length === 1 ? "" : "s"} ignored
             </span>
           )}
         </div>
@@ -1528,6 +1600,8 @@ export default function Rooms() {
   const [holdModalFor, setHoldModalFor] = useState<{ room?: string } | null>(null);
   // room_id → stale sensors. Drives the per-card badge (Issue #211).
   const [staleByRoom, setStaleByRoom] = useState<Record<string, StaleSensor[]>>({});
+  // room_id → sensors that are not temperature sensors (#782).
+  const [ignoredByRoom, setIgnoredByRoom] = useState<Record<string, IgnoredSensor[]>>({});
   const [confirmDeleteRoom, setConfirmDeleteRoom] = useState<Room | null>(null);
   const roomsRef = useRef<Room[]>([]);
 
@@ -1535,8 +1609,13 @@ export default function Rooms() {
     try {
       const h = await getSensorHealth();
       const map: Record<string, StaleSensor[]> = {};
-      for (const r of h.rooms) map[r.room_id] = r.stale_sensors;
+      const ignored: Record<string, IgnoredSensor[]> = {};
+      for (const r of h.rooms) {
+        map[r.room_id] = r.stale_sensors;
+        ignored[r.room_id] = r.ignored_sensors;
+      }
       setStaleByRoom(map);
+      setIgnoredByRoom(ignored);
     } catch {
       // ignore — banner-style information, not critical for the page to render
     }
@@ -1688,6 +1767,7 @@ export default function Rooms() {
               status={statuses[room.id] ?? null}
               statusFetchedAt={statusFetchedAt}
               staleSensors={staleByRoom[room.id] ?? []}
+              ignoredSensors={ignoredByRoom[room.id] ?? []}
               onConfigure={() => setConfigRoom(room)}
               onEdit={() => setSettings({ room, returnTo: "list" })}
               onDelete={() => setConfirmDeleteRoom(room)}

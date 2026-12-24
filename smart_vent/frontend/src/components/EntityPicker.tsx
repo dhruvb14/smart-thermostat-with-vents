@@ -9,6 +9,11 @@ interface Props {
   excludeIcon?: string;
   /** Only entities with this device_class attribute, e.g. "humidity". */
   deviceClass?: string;
+  /**
+   * Only entities that may be a room temperature sensor (#782): no
+   * device_class other than temperature and no unit other than °F/°C.
+   */
+  temperatureSensor?: boolean;
   /** For a label's htmlFor. */
   id?: string;
   disabled?: boolean;
@@ -21,6 +26,7 @@ export default function EntityPicker({
   hasAttribute,
   excludeIcon,
   deviceClass,
+  temperatureSensor,
   id,
   disabled,
   onSelect,
@@ -35,10 +41,10 @@ export default function EntityPicker({
   const domains = Array.isArray(domain) ? domain.join(",") : domain;
 
   useEffect(() => {
-    getHAEntities(domains, { hasAttribute, excludeIcon, deviceClass })
+    getHAEntities(domains, { hasAttribute, excludeIcon, deviceClass, temperatureSensor })
       .then(setEntities)
       .catch(() => {});
-  }, [domains, hasAttribute, excludeIcon, deviceClass]);
+  }, [domains, hasAttribute, excludeIcon, deviceClass, temperatureSensor]);
 
   const filtered = entities
     .filter(

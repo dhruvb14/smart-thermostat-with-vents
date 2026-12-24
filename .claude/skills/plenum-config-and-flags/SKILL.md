@@ -103,6 +103,7 @@ Grep-verified across `smart_vent/backend/` (excluding tests):
 | `ADDON_SLUG` | `mqtt/config.py` | — | MQTT topic-prefix override; normally resolved from the Supervisor's `/addons/self/info` instead, not set directly except in tests |
 | `SUPERVISOR_TOKEN` | `ha_client.py`, `auth.py`, `mqtt/config.py` | — | Injected by HA supervisor; also gates Supervisor-REST lookups (MQTT broker discovery, slug, `resolve_supervisor_ip`) |
 | `PLENUM_CLOCK_OVERRIDE` | `tz.py` (`now_utc`, not `now_local`) | — | E2E-stack-only ISO-8601 instant that pins the room active-status read path's "now" for deterministic visual-regression goldens (#456); never set in production, scoped narrowly so it can't stall cycle timing |
+| `PLENUM_E2E_FIXTURES` | `api/routes.py` (`E2E_FIXTURES_ENV`) | unset | E2E-stack-only switch (`"1"` in `docker-compose.test.yml`) that unlocks `POST /api/dev/seed-unchecked-sensor` (dev mode also required), which stores a room sensor without the #782 temperature check so the misconfigured-sensor banner can be screenshotted; the route answers 404 anywhere else. No add-on option or UI, same precedent as `PLENUM_CLOCK_OVERRIDE` |
 | `PLENUM_MCP_STATELESS` | `mcp_http.py` | unset → `True` | Test axis for the MCP SDK's stateless vs. session-ID transport mode; no add-on option or UI, same precedent as `PLENUM_CLOCK_OVERRIDE` |
 | `CI` | `run.sh` only | — | Smoke-test self-exit |
 
@@ -346,7 +347,8 @@ the current repo: Layer 1 (`config.yaml` gained `require_auth`, seven `oidc_*`
 options, `plenum_external_url`, and seven `mqtt_*` options since #373/#464/#519
 shipped), Layer 2 (nine env vars added: `REQUIRE_AUTH`, the seven `OIDC_*` /
 `PLENUM_EXTERNAL_URL`, `SUPERVISOR_HOST`, `PLENUM_SESSION_SECRET`, the seven
-`MQTT_*` vars, `ADDON_SLUG`, `PLENUM_CLOCK_OVERRIDE`, `PLENUM_MCP_STATELESS`),
+`MQTT_*` vars, `ADDON_SLUG`, `PLENUM_CLOCK_OVERRIDE`, `PLENUM_MCP_STATELESS`;
+`PLENUM_E2E_FIXTURES` followed with #782),
 Layer 3 (`mqtt_enabled`, `theme`, and the `migration_eco_defaults_v1` sentinel
 added), Layer 4/5 (the seven Eco Mode fields + `eco_suspend_until` added to
 `ThermostatConfig`, the same seven nullable Eco fields added to `Room`), Layer

@@ -87,6 +87,25 @@ The engine refreshes the threshold at the start of each tick, so changes from th
 
 > The outdoor sensor used by the cooling lockout is read separately and is **not** gated by this staleness check — it serves analytics that tolerate slow updates (a weather entity may report hourly). The cooling lockout's existing fail-open behavior already covers a missing reading.
 
+## Non-temperature sensor guard
+
+A room averages every sensor on its **Temperature Sensors** list as a temperature. Before [#782](https://github.com/dhruvb14/smart-thermostat-with-vents/issues/782) the list accepted any `sensor.*` entity, so the humidity entity of a temperature/humidity multi-sensor, sitting right next to the temperature one in the picker, could be added by accident: a room reading 72 °F with a 44 % humidity sensor beside it read **58 °F**, and Plenum called for heat the room could never satisfy.
+
+One rule now decides what may feed a room's temperature (`backend/sensor_kind.py`): a sensor is **not** a temperature sensor when its `device_class` is set to something other than `temperature`, or its `unit_of_measurement` is set to something other than °F or °C. A sensor with neither set (some template sensors) is allowed. Kelvin is refused rather than converted: Home Assistant already converts `device_class: temperature` sensors to the system unit, so a `K` reading only comes from a sensor HA does not treat as a temperature.
+
+The rule is applied in three places:
+
+- **Adding a sensor** — `POST /api/rooms/{id}/sensors` answers 400 with what the sensor measures (`sensor.den_humidity is not a temperature sensor: it measures humidity in %. Pick a sensor that reports °F or °C.`). An entity Home Assistant has not reported yet is not judged.
+- **The picker** — the Rooms page asks `GET /api/ha/entities?temperature_sensor=true`, so such a sensor is not offered at all.
+- **Reading** — a sensor already on a room's list (added before the upgrade, or one whose unit changed later in HA) stays in the database but is skipped by `_get_avg_temp` and counted as not reporting. Nothing is deleted or migrated.
+
+### UI surfacing
+
+- **Every page** — a banner at the top names each room and sensor and what it measures, links to the Rooms page and to #782, and has no Dismiss button: it goes away only when the last such sensor is removed (or HA reports it as a temperature again).
+- **Rooms page** — the room card carries an orange "N sensor(s) ignored" badge, its temperature leaves the sensor out, and the sensor is marked "⚠ ignored: …" in **Configure sensors & vents**, where it is removed.
+- **`GET /api/sensor-health`** — lists it under the room's `ignored_sensors` (with `device_class`, `unit` and a `detail` phrase), not as stale.
+- **Event log** — the first tick an active room's sensor is seen as one, the engine writes a `warning` event naming what it measures; an `info` event follows if HA later reports it as a temperature again.
+
 ## Airflow floor / dead-head protection
 
 Closing too many vents at once raises **duct static pressure**. Past a certain point that trips the furnace high-limit, strains the air handler's blower, or — on a cooling cycle — drops evaporator-coil temperature enough to freeze it. The airflow floor keeps a fraction of the home's total registers open at all times so the system can never dead-head itself.

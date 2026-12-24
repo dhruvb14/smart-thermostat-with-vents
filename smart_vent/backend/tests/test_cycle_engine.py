@@ -2627,6 +2627,100 @@ class TestSensorStalenessGuard:
         engine._logger.log.assert_not_awaited()
 
 
+class TestNonTemperatureSensorGuard:
+    """_get_avg_temp / _sensor_counts / _emit_sensor_kind_warnings — Issue #782.
+
+    A humidity sensor at 44 % on a room's temperature list used to count as
+    44 °F. The engine now skips it, warns once per episode, and announces
+    recovery only when it OBSERVES the sensor reporting a temperature again.
+    """
+
+    HUMIDITY = {
+        "state": "44",
+        "attributes": {"device_class": "humidity", "unit_of_measurement": "%"},
+    }
+    TEMP = {
+        "state": "72",
+        "attributes": {"device_class": "temperature", "unit_of_measurement": "°F"},
+    }
+
+    def _engine(self, states: dict, *, logger: bool = True) -> tuple[CycleEngine, Room]:
+        room = _make_room("r1", name="Den")
+        room.include_thermostat_sensor = False
+        ha = _make_ha()
+        ha.get_state.side_effect = states.get
+        ha.get_numeric_state.side_effect = lambda eid, max_age_min=None: float(states[eid]["state"])
+        engine = _make_engine(ha)
+        engine._sensor_map = {room.id: ["sensor.temp", "sensor.humidity"]}
+        if logger:
+            engine._logger = MagicMock()
+            engine._logger.log = AsyncMock()
+        else:
+            engine._logger = None
+        return engine, room
+
+    def test_average_and_counts_skip_the_humidity_sensor(self):
+        engine, room = self._engine({"sensor.temp": self.TEMP, "sensor.humidity": self.HUMIDITY})
+        assert engine._get_avg_temp(room) == 72.0  # not (72 + 44) / 2 = 58
+        assert engine._sensor_counts(room) == (2, 1)
+
+    @pytest.mark.asyncio
+    async def test_warns_once_then_recovers_when_seen_as_temperature(self):
+        states = {"sensor.temp": self.TEMP, "sensor.humidity": self.HUMIDITY}
+        engine, room = self._engine(states)
+        ar = ActiveRoom(room=room, source="schedule", target_temp=72.0)
+
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+        # Idle room: not examined, so no bogus "recovered" (#434's lesson).
+        await engine._emit_sensor_kind_warnings({})
+        assert engine._kind_warned == {"sensor.humidity"}
+        # Its unit changes to °F (re-configured in HA): announced once.
+        states["sensor.humidity"] = self.TEMP
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+
+        calls = engine._logger.log.await_args_list
+        assert [c.args[0] for c in calls] == ["warning", "info"]
+        assert "measures humidity in %" in calls[0].args[2]
+        assert calls[0].args[3]["device_class"] == "humidity"
+        assert "sensor.humidity" in calls[1].args[2]
+        assert engine._kind_warned == set()
+
+    @pytest.mark.asyncio
+    async def test_missing_entity_is_neither_warned_nor_recovered(self):
+        engine, room = self._engine({"sensor.temp": self.TEMP})
+        engine._kind_warned = {"sensor.humidity"}
+        ar = ActiveRoom(room=room, source="schedule", target_temp=72.0)
+
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+
+        engine._logger.log.assert_not_awaited()
+        assert engine._kind_warned == {"sensor.humidity"}
+
+    @pytest.mark.asyncio
+    async def test_without_a_logger_the_episode_is_still_tracked(self):
+        states = {"sensor.temp": self.TEMP, "sensor.humidity": self.HUMIDITY}
+        engine, room = self._engine(states, logger=False)
+        ar = ActiveRoom(room=room, source="schedule", target_temp=72.0)
+
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+        assert engine._kind_warned == {"sensor.humidity"}
+        states["sensor.humidity"] = self.TEMP
+        await engine._emit_sensor_kind_warnings({room.id: ar})
+        assert engine._kind_warned == set()
+
+    @pytest.mark.asyncio
+    async def test_ignored_sensor_is_not_also_warned_as_stale(self):
+        engine, room = self._engine({"sensor.temp": self.TEMP, "sensor.humidity": self.HUMIDITY})
+        engine._ha.get_state_age_seconds = MagicMock(return_value=90 * 60)
+        ar = ActiveRoom(room=room, source="schedule", target_temp=72.0)
+
+        await engine._emit_sensor_freshness_warnings({room.id: ar})
+
+        assert engine._stale_warned == {"sensor.temp"}
+
+
 # ---------------------------------------------------------------------------
 # _reconcile_state: drift detection + correction (RUNNING and IDLE)
 # ---------------------------------------------------------------------------

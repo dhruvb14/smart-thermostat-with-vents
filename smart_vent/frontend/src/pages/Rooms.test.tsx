@@ -993,6 +993,7 @@ describe("Rooms Page — Clear presence button", () => {
           room_id: "room-1",
           room_name: "Living Room",
           thermostat_entity_id: "climate.test",
+          ignored_sensors: [],
           stale_sensors: [{ entity_id: "sensor.dead_battery", age_seconds: 7200, reason: "stale" }],
         },
       ],
@@ -1463,5 +1464,151 @@ describe("Rooms Page — Eco Mode override (#404)", () => {
 
     // The worked example still renders (a thermostat is selected).
     expect(screen.getByTestId("eco-worked-example")).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Non-temperature sensors on a room's temperature list (Issue #782)
+// ---------------------------------------------------------------------------
+describe("Rooms Page: non-temperature sensors (#782)", () => {
+  const den: api.Room = {
+    ...mockRooms[0],
+    sensors: [
+      { id: "s1", room_id: "room-1", entity_id: "sensor.temp" },
+      { id: "s2", room_id: "room-1", entity_id: "sensor.den_humidity" },
+    ],
+  };
+  const humidity: api.IgnoredSensor = {
+    entity_id: "sensor.den_humidity",
+    reason: "not_temperature",
+    device_class: "humidity",
+    unit: "%",
+    detail: "measures humidity in %",
+  };
+  const healthWith = (ignored: api.IgnoredSensor[]): api.SensorHealth => ({
+    stale_after_min: 30,
+    rooms: ignored.length
+      ? [
+          {
+            room_id: "room-1",
+            room_name: "Living Room",
+            thermostat_entity_id: "climate.test",
+            stale_sensors: [],
+            ignored_sensors: ignored,
+          },
+        ]
+      : [],
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getRooms).mockResolvedValue([den]);
+    vi.mocked(api.getRoom).mockResolvedValue(den);
+    vi.mocked(api.getThermostats).mockResolvedValue(mockThermostats);
+    vi.mocked(api.getRoomActiveStatuses).mockResolvedValue({});
+    vi.mocked(api.getEntityStates).mockResolvedValue({
+      "sensor.temp": { state: "72", numeric: 72, unit: "°F", attributes: {} },
+      "sensor.den_humidity": { state: "44", numeric: 44, unit: "%", attributes: {} },
+    });
+    vi.mocked(api.getSensorHealth).mockResolvedValue(healthWith([humidity]));
+    vi.mocked(api.getHAEntities).mockResolvedValue([]);
+  });
+
+  const renderRooms = () =>
+    render(
+      <SystemContext.Provider value={mockSystem}>
+        <Rooms />
+      </SystemContext.Provider>
+    );
+
+  it("leaves the ignored sensor out of the card's temperature and badges it", async () => {
+    renderRooms();
+    const badge = await screen.findByTestId("ignored-badge-room-1");
+    expect(badge).toHaveTextContent("1 sensor ignored");
+    expect(badge.getAttribute("title")).toBe("sensor.den_humidity: measures humidity in %");
+    // 72 °F, not (72 + 44) / 2 = 58 °F.
+    expect(await screen.findByText("72.0°F")).toBeInTheDocument();
+    expect(screen.queryByText("58.0°F")).not.toBeInTheDocument();
+  });
+
+  it("pluralises the badge", async () => {
+    vi.mocked(api.getSensorHealth).mockResolvedValue(
+      healthWith([humidity, { ...humidity, entity_id: "sensor.den_battery" }])
+    );
+    renderRooms();
+    expect(await screen.findByTestId("ignored-badge-room-1")).toHaveTextContent(
+      "2 sensors ignored"
+    );
+  });
+
+  it("marks the sensor in the configure view, offers only temperature sensors, and rechecks after removal", async () => {
+    const changed = vi.fn();
+    window.addEventListener("plenum-room-sensors-changed", changed);
+    renderRooms();
+    fireEvent.click(await screen.findByRole("button", { name: /Configure sensors/i }));
+
+    const tag = await screen.findByTestId("ignored-sensor-sensor.den_humidity");
+    expect(tag).toHaveTextContent("⚠ ignored: measures humidity in %");
+    expect(tag.getAttribute("title")).toBe(
+      "Not a temperature sensor: it measures humidity in %. Left out of the room temperature."
+    );
+    expect(api.getHAEntities).toHaveBeenCalledWith("sensor", {
+      hasAttribute: undefined,
+      excludeIcon: undefined,
+      deviceClass: undefined,
+      temperatureSensor: true,
+    });
+
+    vi.mocked(api.getSensorHealth).mockResolvedValue(healthWith([]));
+    vi.mocked(api.removeSensor).mockResolvedValue(undefined as never);
+    fireEvent.click(within(tag).getByTitle("Remove"));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() =>
+      expect(api.removeSensor).toHaveBeenCalledWith("room-1", "sensor.den_humidity")
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("ignored-sensor-sensor.den_humidity")).toBeNull()
+    );
+    expect(changed).toHaveBeenCalled();
+    window.removeEventListener("plenum-room-sensors-changed", changed);
+  });
+
+  it("shows the backend's reason when an add is refused", async () => {
+    vi.mocked(api.getHAEntities).mockResolvedValue([
+      { entity_id: "sensor.den_power", friendly_name: "Den Power", state: "" },
+    ]);
+    vi.mocked(api.addSensor).mockRejectedValue(
+      new Error("sensor.den_power is not a temperature sensor: it reports in W, not °F or °C.")
+    );
+    renderRooms();
+    fireEvent.click(await screen.findByRole("button", { name: /Configure sensors/i }));
+    const picker = await screen.findByPlaceholderText(/Search temperature sensors/i);
+    fireEvent.focus(picker);
+    fireEvent.change(picker, { target: { value: "power" } });
+    fireEvent.mouseDown(await screen.findByText("Den Power"));
+
+    expect(await screen.findByTestId("room-configure-error")).toHaveTextContent(
+      "sensor.den_power is not a temperature sensor: it reports in W, not °F or °C."
+    );
+  });
+
+  it("still opens the configure view when the health check fails", async () => {
+    vi.mocked(api.getSensorHealth).mockRejectedValue(new Error("network blip"));
+    vi.mocked(api.addSensor).mockRejectedValue("plain string failure");
+    vi.mocked(api.getHAEntities).mockResolvedValue([
+      { entity_id: "sensor.x", friendly_name: "X Temp", state: "" },
+    ]);
+    renderRooms();
+    fireEvent.click(await screen.findByRole("button", { name: /Configure sensors/i }));
+    expect(await screen.findByText("Temperature Sensors")).toBeInTheDocument();
+    expect(screen.queryByTestId("ignored-sensor-sensor.den_humidity")).toBeNull();
+    const picker = screen.getByPlaceholderText(/Search temperature sensors/i);
+    fireEvent.focus(picker);
+    fireEvent.change(picker, { target: { value: "X" } });
+    fireEvent.mouseDown(await screen.findByText("X Temp"));
+    expect(await screen.findByTestId("room-configure-error")).toHaveTextContent(
+      "plain string failure"
+    );
   });
 });

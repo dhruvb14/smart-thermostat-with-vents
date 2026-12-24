@@ -57,6 +57,16 @@ template:
         unit_of_measurement: "°F"
         device_class: temperature
         state_class: measurement
+      # A humidity sensor (Issue #782): the kind of entity that used to be
+      # averaged into a room's temperature. Only misconfigured-sensors.spec.ts
+      # puts it on a room (Kitchen), through the E2E-only seed route, and
+      # removes it again.
+      - name: "Kitchen Humidity"
+        unique_id: e2e_kitchen_humidity
+        state: "44.0"
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
   # Fixed-state occupancy sensor — drives the "presence active" room permutation
   # in the Rooms/Room-detail goldens (#456). Held continuously "on"; the engine's
   # continuous-presence refresh (scheduler._refresh_continuous_presence) arms the

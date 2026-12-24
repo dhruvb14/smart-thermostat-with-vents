@@ -33,6 +33,7 @@ from ..models import (
     ThermostatConfig,
     ZoneStatus,
 )
+from ..sensor_kind import not_temperature
 from ..units import to_f
 from .fan_controller import FanController
 from .room_manager import (
@@ -267,6 +268,9 @@ class CycleEngine:
         # (Issue #211). Tracked per-engine so we warn once per stale episode
         # rather than every 60-second tick.
         self._stale_warned: set[str] = set()
+        # Room sensors already announced as "not a temperature sensor" (Issue
+        # #782), same once-per-episode rule as #211's staleness warnings.
+        self._kind_warned: set[str] = set()
 
         # The vacation hold's last-announced posture (Issue #627), or None when
         # no trip is in progress. The hold re-evaluates every 60 s for as long
@@ -778,6 +782,7 @@ class CycleEngine:
         # Surface room-sensor staleness before any decisions are made off the
         # (now stale-filtered) data. Once-per-episode rate-limited internally.
         await self._emit_sensor_freshness_warnings(new_active_map)
+        await self._emit_sensor_kind_warnings(new_active_map)
 
         if not new_active_map:
             if in_vacation:
@@ -3247,6 +3252,10 @@ class CycleEngine:
         for ar in active_rooms.values():
             sensor_ids = self._sensor_ids_for_room.get(ar.room.id, [])
             for eid in sensor_ids:
+                if self._is_ignored_sensor(eid):
+                    # Left out of the average whatever its age (#782); its own
+                    # warning says why, so a stale one is not also "stale".
+                    continue
                 age_s = self._ha.get_state_age_seconds(eid)
                 if age_s is None:
                     continue  # entity not in cache at all — separate failure mode
@@ -3296,6 +3305,80 @@ class CycleEngine:
                     {"entity_id": eid},
                 )
 
+    async def _emit_sensor_kind_warnings(self, active_rooms: dict[str, ActiveRoom]) -> None:
+        """Announce room sensors that are not temperature sensors (Issue #782).
+
+        ``_get_avg_temp`` skips such a sensor (a humidity sensor at 44 % would
+        otherwise count as 44 °F). The first tick an active room's sensor is
+        seen as one writes a ``warning`` event naming what it measures; it then
+        stays silent until the sensor is OBSERVED to be a temperature sensor
+        again (its unit or device class changed back), which writes an ``info``
+        event. As in #434, a sensor whose room merely went idle is not examined
+        and so is not announced as recovered.
+        """
+        now_wrong: set[str] = set()
+        now_ok: set[str] = set()
+        for ar in active_rooms.values():
+            for eid in self._sensor_ids_for_room.get(ar.room.id, []):
+                state = self._ha.get_state(eid)
+                wrong = not_temperature(state)
+                if wrong is None:
+                    if state is not None:
+                        now_ok.add(eid)
+                    continue
+                now_wrong.add(eid)
+                if eid in self._kind_warned:
+                    continue
+                self._kind_warned.add(eid)
+                log.warning(
+                    "Sensor %s for room %r is not a temperature sensor (%s); "
+                    "excluding from room average",
+                    eid,
+                    ar.room.name,
+                    wrong.describe(),
+                )
+                if self._logger:
+                    await self._logger.log(
+                        "warning",
+                        "engine",
+                        f"Sensor {eid} in room '{ar.room.name}' is not a temperature "
+                        f"sensor: it {wrong.describe()}. It is left out of the room "
+                        "temperature average; remove it from the room's Temperature "
+                        "Sensors.",
+                        {
+                            "entity_id": eid,
+                            "room": ar.room.name,
+                            "device_class": wrong.device_class,
+                            "unit": wrong.unit,
+                        },
+                    )
+        for eid in self._kind_warned & (now_ok - now_wrong):
+            self._kind_warned.discard(eid)
+            log.info("Sensor %s reports a temperature again", eid)
+            if self._logger:
+                await self._logger.log(
+                    "info",
+                    "engine",
+                    f"Sensor {eid} reports a temperature again and is back in the "
+                    "room temperature average.",
+                    {"entity_id": eid},
+                )
+
+    def _is_ignored_sensor(self, eid: str) -> bool:
+        """True when a room sensor is not a temperature sensor (Issue #782)."""
+        return not_temperature(self._ha.get_state(eid)) is not None
+
+    def _room_sensor_f(self, eid: str) -> float | None:
+        """A room sensor's fresh reading in °F, or None if stale or not a temperature.
+
+        The one read path for room temperature sensors, shared by
+        ``_get_avg_temp`` and ``_sensor_counts`` so the average and the
+        "N of M reporting" count always agree.
+        """
+        if self._is_ignored_sensor(eid):
+            return None
+        return self._ha.get_numeric_state(eid, max_age_min=self._stale_after_min)
+
     def _get_avg_temp(self, room: Room, *, refresh: bool = True) -> float | None:
         readings: list[float] = []
 
@@ -3303,10 +3386,11 @@ class CycleEngine:
         # older than SENSOR_STALE_AFTER_MIN are excluded so a battery sensor
         # that has dropped off cannot silently drive control decisions
         # (Issue #211). Warning events are emitted from _do_tick on the
-        # transition into staleness, not here, to keep this method sync.
+        # transition into staleness, not here, to keep this method sync. A
+        # sensor that is not a temperature sensor is skipped too (Issue #782).
         sensor_ids = self._sensor_ids_for_room.get(room.id, [])
         for eid in sensor_ids:
-            val = self._ha.get_numeric_state(eid, max_age_min=self._stale_after_min)
+            val = self._room_sensor_f(eid)
             if val is not None:
                 readings.append(val)
 
@@ -3359,11 +3443,7 @@ class CycleEngine:
         """
         sensor_ids = self._sensor_ids_for_room.get(room.id, [])
         total = len(sensor_ids)
-        available = sum(
-            1
-            for eid in sensor_ids
-            if self._ha.get_numeric_state(eid, max_age_min=self._stale_after_min) is not None
-        )
+        available = sum(1 for eid in sensor_ids if self._room_sensor_f(eid) is not None)
         if room.include_thermostat_sensor:
             total += 1
             thermo = self._ha.get_state(room.thermostat_entity_id)

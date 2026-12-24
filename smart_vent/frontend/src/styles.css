@@ -1316,6 +1316,16 @@ tr:hover td {
   font-size: 0.75rem;
   color: var(--gray-700);
 }
+/* A room sensor the engine ignores because it is not a temperature (#782). */
+.tag-warning {
+  flex-wrap: wrap;
+  background: var(--orange-light);
+  color: var(--orange-text);
+}
+/* The reason goes on its own line so a long entity id is not squeezed. */
+.tag-warning-reason {
+  flex-basis: 100%;
+}
 .tag-remove {
   background: none;
   border: none;

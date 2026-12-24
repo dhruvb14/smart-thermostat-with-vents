@@ -22,11 +22,14 @@
  * extra GET and nothing else.
  */
 
-export type StateChange = "vacation-mode" | "eco-suspend";
+// "room-sensors": a room's temperature-sensor list changed, so the
+// misconfigured-sensor banner (#782) rechecks at once instead of at its next poll.
+export type StateChange = "vacation-mode" | "eco-suspend" | "room-sensors";
 
 const EVENT_NAMES: Record<StateChange, string> = {
   "vacation-mode": "plenum-vacation-mode-changed",
   "eco-suspend": "plenum-eco-suspend-changed",
+  "room-sensors": "plenum-room-sensors-changed",
 };
 
 export function notifyStateChanged(change: StateChange): void {

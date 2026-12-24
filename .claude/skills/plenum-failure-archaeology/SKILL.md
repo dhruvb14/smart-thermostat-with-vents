@@ -328,6 +328,19 @@ mesh but keep their last numeric state; a 3-h-old "70 °F" closed vents on a
 events + `StaleSensorsBanner`; pinned by
 `tests/integration/test_sensor_staleness.py`. Settled.
 
+**#782 — a humidity sensor was averaged into a room temperature.** The
+room's sensor list took any `sensor.*`, and the engine averaged every numeric
+reading as °F, so a temperature/humidity multi-sensor's humidity entity
+(44 %) pulled a 72 °F room to 58 °F and drove heat. Fix: one rule in
+`backend/sensor_kind.py` (device_class other than `temperature`, or a unit
+other than °F/°C, is not a temperature; unitless allowed; K refused, not
+converted) applied at the add route (400), the picker
+(`temperature_sensor=true`) and read time (`_room_sensor_f`), plus the
+non-dismissable `MisconfiguredSensorsBanner` for rows stored before the fix;
+nothing migrated or deleted. Pinned by
+`tests/integration/test_non_temperature_sensors.py` and
+`e2e/tests/misconfigured-sensors.spec.ts`. Settled.
+
 **#212 — the cycle timeout had no end-to-end test.** "A protective
 interlock with no test is one that can silently regress." Fixed with
 `tests/integration/test_cycle_timeout.py` (over-timeout terminates with
