@@ -137,6 +137,11 @@ test("collapsed thermostat card with a warning", async ({ page }) => {
 test("a deep link opens and shows its section", async ({ page }) => {
   await page.goto(`/thermostats#thermostat-${TC_ID}-eco`);
   await page.waitForSelector(".loading", { state: "detached", timeout: 15_000 });
+  // Cards start collapsed, so the link has to open the card as well as the section.
+  await expect(downstairsCard(page).locator(".tsec-card-head > button")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
   const eco = downstairsCard(page).getByTestId("thermo-section-eco");
   await expect(eco.locator(":scope > h3 > button")).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator(`[id="thermo-${TC_ID}-eco-enabled"]`)).toBeInViewport();
