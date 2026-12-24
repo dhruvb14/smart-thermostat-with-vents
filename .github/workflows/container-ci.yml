@@ -1138,40 +1138,49 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
 
-      # First pass: run tests normally. If all screenshots match the committed
-      # goldens for this unit, the job passes here and nothing is committed.
-      - name: Run E2E tests
-        id: run_tests
+      # First pass (#800): regenerate. `--update-snapshots=changed` rewrites a
+      # golden only when its pixels differ from the committed one beyond the
+      # comparison threshold (maxDiffPixels), and writes missing ones; a
+      # golden within tolerance is left byte-for-byte untouched. So this one
+      # pass both runs every test and answers "did anything render
+      # differently?" — the separate detection pass it replaced paid a full
+      # run just to find that out. A failure that is not a screenshot
+      # mismatch (missing element, timeout, a screenshot that never
+      # stabilises) still fails this step, and no golden is uploaded.
+      #
+      # Exclude the temperature-conversion round-trip: it mutates shared
+      # backend state (creates schedules), so it can't run across two
+      # projects (chromium + mobile) or the regenerate→verify double pass
+      # against one stack. It's covered by the conversion job above.
+      - name: Run E2E tests and regenerate changed goldens
         working-directory: e2e
         env:
           PLENUM_URL: "http://localhost:8099"
           PLENUM_TEMP_UNIT: ${{ matrix.unit }}
-        # Exclude the temperature-conversion round-trip: it mutates shared
-        # backend state (creates schedules), so it can't run across two
-        # projects (chromium + mobile) or the update→verify double pass against
-        # one stack. It's covered by the conversion job above.
-        run: npx playwright test --grep-invert "Temperature round-trip|@auth"
-        continue-on-error: true
+        run: npx playwright test --update-snapshots=changed --grep-invert "Temperature round-trip|@auth"
 
-      # Second pass: only reached when the first run failed. Regenerates
-      # screenshots so they reflect the current Linux/Chromium rendering. If a
-      # test fails for a non-screenshot reason (e.g. missing element), this
-      # step will also fail — no spurious golden update in that case.
-      - name: Regenerate golden screenshots on failure
-        if: steps.run_tests.outcome == 'failure'
-        working-directory: e2e
-        env:
-          PLENUM_URL: "http://localhost:8099"
-          PLENUM_TEMP_UNIT: ${{ matrix.unit }}
-        run: npx playwright test --update-snapshots --grep-invert "Temperature round-trip|@auth"
+      # If the regenerate pass left e2e/screenshots/ unchanged in git, every
+      # screenshot matched and the leg is done after one pass.
+      - name: Detect regenerated goldens
+        id: goldens
+        run: |
+          changed=$(git status --porcelain --untracked-files=all -- e2e/screenshots/)
+          if [ -n "$changed" ]; then
+            echo "Regenerated goldens:"
+            echo "$changed"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Every screenshot matched its committed golden."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      # Verify that the regenerated goldens actually fix the failures before
-      # we hand them off to the commit-goldens fan-in. If tests fail here for
-      # a non-screenshot reason (missing element, timeout), this step also
-      # fails — no artifact is uploaded and the real error surfaces.
+      # Verify the regenerated goldens before handing them to the
+      # commit-goldens fan-in. This proves they are stable across a second
+      # render (and that the specs are idempotent on one stack). If tests
+      # fail here, this step fails, no artifact is uploaded and the real
+      # error surfaces.
       - name: Verify tests pass with updated goldens
-        id: verify
-        if: steps.run_tests.outcome == 'failure'
+        if: steps.goldens.outputs.changed == 'true'
         working-directory: e2e
         env:
           PLENUM_URL: "http://localhost:8099"
@@ -1187,11 +1196,11 @@ jobs:
       # merge-multiple revert a fresh auth golden. The script fails the job if
       # the regenerate pass wrote a golden it is not uploading.
       - name: Stage regenerated goldens for artifact
-        if: steps.run_tests.outcome == 'failure' && steps.verify.outcome == 'success'
+        if: steps.goldens.outputs.changed == 'true'
         run: python3 e2e/scripts/stage-goldens.py --leg "${{ matrix.unit }}" --dest /tmp/goldens
 
       - name: Upload regenerated goldens artifact
-        if: steps.run_tests.outcome == 'failure' && steps.verify.outcome == 'success'
+        if: steps.goldens.outputs.changed == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: goldens-${{ matrix.unit }}
@@ -1334,28 +1343,31 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
 
-      - name: Run auth E2E tests
-        id: run_tests
+      # Same regenerate-first flow as the F/C legs (#800): one pass when every
+      # screenshot matches, a verify pass only when goldens changed.
+      - name: Run auth E2E tests and regenerate changed goldens
         working-directory: e2e
         env:
           PLENUM_URL: "http://localhost:8099"
           PLENUM_TEMP_UNIT: F
           PLENUM_E2E_AUTH: "1"
-        run: npx playwright test --grep "@auth"
-        continue-on-error: true
+        run: npx playwright test --update-snapshots=changed --grep "@auth"
 
-      - name: Regenerate golden screenshots on failure
-        if: steps.run_tests.outcome == 'failure'
-        working-directory: e2e
-        env:
-          PLENUM_URL: "http://localhost:8099"
-          PLENUM_TEMP_UNIT: F
-          PLENUM_E2E_AUTH: "1"
-        run: npx playwright test --update-snapshots --grep "@auth"
+      - name: Detect regenerated goldens
+        id: goldens
+        run: |
+          changed=$(git status --porcelain --untracked-files=all -- e2e/screenshots/)
+          if [ -n "$changed" ]; then
+            echo "Regenerated goldens:"
+            echo "$changed"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Every screenshot matched its committed golden."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Verify tests pass with updated goldens
-        id: verify
-        if: steps.run_tests.outcome == 'failure'
+        if: steps.goldens.outputs.changed == 'true'
         working-directory: e2e
         env:
           PLENUM_URL: "http://localhost:8099"
@@ -1367,11 +1379,11 @@ jobs:
       # hardcoded list, which silently dropped newly added auth screenshots)
       # and fails the job if the regenerate pass wrote one it is not uploading.
       - name: Stage regenerated goldens for artifact
-        if: steps.run_tests.outcome == 'failure' && steps.verify.outcome == 'success'
+        if: steps.goldens.outputs.changed == 'true'
         run: python3 e2e/scripts/stage-goldens.py --leg auth --dest /tmp/goldens
 
       - name: Upload regenerated goldens artifact
-        if: steps.run_tests.outcome == 'failure' && steps.verify.outcome == 'success'
+        if: steps.goldens.outputs.changed == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: goldens-auth
