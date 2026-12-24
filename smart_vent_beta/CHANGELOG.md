@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.45.0-beta.5 — building toward v0.45.0
+## 0.45.0-beta.6 — building toward v0.45.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -12,3 +12,4 @@
 - Fan purge after cycles and idle air circulation ([#780](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/780))
 - fix(restore): close and clear the old WAL before swapping in a backup ([#783](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/783))
 - fix(restore): retire engines so a restore can't strand a cycle or fan run ([#797](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/797))
+- Thermostats page: collapsible sections with summaries (#786) ([#799](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/799))
