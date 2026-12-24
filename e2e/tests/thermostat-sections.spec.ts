@@ -53,9 +53,18 @@ const downstairsCard = (page: Page) =>
     .locator(`[id="thermo-${TC_ID}-name"]`)
     .locator("xpath=ancestor::*[contains(@class,'card')][1]");
 
+/** Every card starts collapsed to its summary row; open the Downstairs one. */
+async function openDownstairs(page: Page) {
+  const head = downstairsCard(page).locator(".tsec-card-head > button");
+  await expect(head).toHaveAttribute("aria-expanded", "false");
+  await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+}
+
 for (const section of SECTIONS) {
   test(`thermostat section: ${section.title}`, async ({ page }) => {
     await gotoThermostats(page);
+    if (section.scope === "card") await openDownstairs(page);
     const scope = section.scope === "page" ? page : downstairsCard(page);
     const el = scope.getByTestId(`thermo-section-${section.id}`);
     const toggle = el.locator(":scope > h3 > button");
@@ -75,6 +84,7 @@ test("thermostats page with every section expanded", async ({ page }) => {
 
 test("thermostat card with an unsaved edit", async ({ page }) => {
   await gotoThermostats(page);
+  await openDownstairs(page);
   const card = downstairsCard(page);
   const limits = card.getByTestId("thermo-section-limits");
   await limits.locator(":scope > h3 > button").click();
@@ -111,13 +121,10 @@ test("collapsed thermostat card with a warning", async ({ page }) => {
   });
   await gotoThermostats(page);
   const card = downstairsCard(page);
-  await expect(
-    card.getByTestId("thermo-section-airflow").getByText("Airflow floor not set"),
-  ).toBeVisible();
-
   const head = card.locator(".tsec-card-head > button");
-  await head.click();
+  // Cards start collapsed; the warning rides on the summary row.
   await expect(head).toHaveAttribute("aria-expanded", "false");
+  await expect(head.getByText("Airflow floor not set")).toBeVisible();
   await expect(card).toHaveScreenshot("thermostat-card-collapsed-warning.png");
 });
 

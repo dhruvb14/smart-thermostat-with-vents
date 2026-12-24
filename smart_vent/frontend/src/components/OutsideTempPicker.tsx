@@ -59,13 +59,12 @@ export default function OutsideTempPicker({
   };
 
   return (
-    <div className="card" style={{ marginBottom: "1rem" }}>
-      <div className="card-title">Outside temperature sensor</div>
-      <div className="text-sm text-muted" style={{ marginBottom: "1rem" }}>
-        One Home Assistant sensor (or weather entity) for the whole home — it is not tied to a
-        specific thermostat. Plenum records its reading at the start and end of every cycle for the
-        metrics analytics, and it is <strong>required</strong> for the cooling lockout safety
-        feature below to take effect.
+    <div className="tsec-sub">
+      <div className="tsec-sub-title">Outside temperature sensor</div>
+      <div className="form-hint" style={{ marginBottom: ".75rem" }}>
+        One Home Assistant sensor (or weather entity) for the whole home, not tied to a thermostat.
+        Plenum records it at the start and end of every cycle for Metrics, and Eco Mode and the
+        cooling lockout (Equipment protection, on each thermostat) need it to work.
       </div>
 
       {error && (

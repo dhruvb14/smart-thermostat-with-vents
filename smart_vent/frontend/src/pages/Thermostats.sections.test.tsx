@@ -82,10 +82,15 @@ const cardOf = (name: string) =>
     .closest(".card") as HTMLElement;
 const sectionIn = (card: HTMLElement, id: string) =>
   within(card).getByTestId(`thermo-section-${id}`);
-const toggleOf = (el: HTMLElement) => within(el).getAllByRole("button")[0];
+// By selector, not role: a section inside a collapsed card is hidden, and
+// role queries skip hidden elements.
+const toggleOf = (el: HTMLElement) => el.querySelector("h3.tsec-heading > button") as HTMLElement;
+const headOf = (name: string) =>
+  cardOf(name).querySelector(".tsec-card-head > .tsec-toggle") as HTMLElement;
+const openCard = (name: string) => fireEvent.click(headOf(name));
 
 describe("Thermostats — collapsible sections (#786)", () => {
-  it("renders exactly the sections in the manifest, all collapsed", async () => {
+  it("renders exactly the sections in the manifest, all collapsed, in collapsed cards", async () => {
     const { container } = render(<Thermostats />);
     await settled();
 
@@ -101,11 +106,14 @@ describe("Thermostats — collapsible sections (#786)", () => {
       const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!;
       expect(panel).not.toBeVisible();
     }
+    expect(headOf("Downstairs")).toHaveAttribute("aria-expanded", "false");
+    expect(headOf("Upstairs")).toHaveAttribute("aria-expanded", "false");
   });
 
   it("summarises each section on its header and opens it on click", async () => {
     render(<Thermostats />);
     await settled();
+    openCard("Downstairs");
     const limits = sectionIn(cardOf("Downstairs"), "limits");
     expect(limits).toHaveTextContent("60–80°F · deadband 0.5°F · overshoot 1°F");
 
@@ -124,17 +132,14 @@ describe("Thermostats — collapsible sections (#786)", () => {
     const up = cardOf("Upstairs");
     expect(sectionIn(up, "airflow")).toHaveTextContent("Airflow floor not set");
 
-    const head = within(up).getByRole("button", { name: /Upstairs/ });
-    expect(head).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(head);
+    const head = headOf("Upstairs");
     expect(head).toHaveAttribute("aria-expanded", "false");
     expect(head).toHaveTextContent("2 rooms · 60–80°F · Eco off · Fan off");
     expect(within(head).getByText("Airflow floor not set")).toBeInTheDocument();
     expect(document.getElementById(`thermo-${UP}-name`)).not.toBeVisible();
 
     // A collapsed card with nothing wrong shows no chip; one room is singular.
-    const downHead = within(cardOf("Downstairs")).getByRole("button", { name: /Downstairs/ });
-    fireEvent.click(downHead);
+    const downHead = headOf("Downstairs");
     expect(downHead).toHaveTextContent("1 room · 60–80°F");
     expect(downHead.querySelector(".badge")).toBeNull();
     fireEvent.click(head);
@@ -147,6 +152,7 @@ describe("Thermostats — collapsible sections (#786)", () => {
     const card = cardOf("Downstairs");
     expect(within(card).queryByTestId("thermo-save-bar")).toBeNull();
 
+    openCard("Downstairs");
     fireEvent.click(toggleOf(sectionIn(card, "limits")));
     const min = document.getElementById(`thermo-${DOWN}-min_setpoint`) as HTMLInputElement;
     fireEvent.change(min, { target: { value: "62" } });
@@ -157,6 +163,13 @@ describe("Thermostats — collapsible sections (#786)", () => {
     expect(bar).toHaveTextContent("Unsaved changes in Setpoint limits");
     // The summary follows the form as you type.
     expect(sectionIn(card, "limits")).toHaveTextContent("62–80°F");
+
+    // Collapsing the card keeps the edit in view: an Edited chip on its
+    // header, and the Save bar (which lives outside the card body).
+    openCard("Downstairs");
+    expect(within(headOf("Downstairs")).getByText("Edited")).toBeInTheDocument();
+    expect(within(card).getByTestId("thermo-save-bar")).toBeVisible();
+    openCard("Downstairs");
 
     fireEvent.click(within(bar).getByRole("button", { name: "Discard" }));
     expect(min.value).toBe("60");
@@ -196,19 +209,23 @@ describe("Thermostats — collapsible sections (#786)", () => {
   it("expands and collapses everything from the page header", async () => {
     render(<Thermostats />);
     await settled();
-    fireEvent.click(within(cardOf("Upstairs")).getByRole("button", { name: /Upstairs/ }));
+    // One card already open still counts as "not everything open".
+    openCard("Upstairs");
 
     fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
     for (const toggle of document.querySelectorAll(".tsec > h3 > button")) {
       expect(toggle).toHaveAttribute("aria-expanded", "true");
     }
-    // Expand all reopens a collapsed card too.
+    // Expand all opens every card too.
     expect(document.getElementById(`thermo-${UP}-name`)).toBeVisible();
+    expect(document.getElementById(`thermo-${DOWN}-name`)).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
     for (const toggle of document.querySelectorAll(".tsec > h3 > button")) {
       expect(toggle).toHaveAttribute("aria-expanded", "false");
     }
+    // ...and Collapse all returns the cards to their summary rows.
+    expect(document.getElementById(`thermo-${UP}-name`)).not.toBeVisible();
     expect(screen.getByRole("button", { name: "Expand all" })).toBeInTheDocument();
   });
 
@@ -250,6 +267,8 @@ describe("Thermostats — collapsible sections (#786)", () => {
     await settled();
     const eco = sectionIn(cardOf("Upstairs"), "eco");
     await waitFor(() => expect(toggleOf(eco)).toHaveAttribute("aria-expanded", "true"));
+    expect(headOf("Upstairs")).toHaveAttribute("aria-expanded", "true");
+    expect(headOf("Downstairs")).toHaveAttribute("aria-expanded", "false");
     await waitFor(() => expect(scroll).toHaveBeenCalled());
     expect(toggleOf(sectionIn(cardOf("Downstairs"), "eco"))).toHaveAttribute(
       "aria-expanded",
@@ -260,8 +279,8 @@ describe("Thermostats — collapsible sections (#786)", () => {
   it("opens a deep-linked section of a collapsed card, and the House-wide section on hashchange", async () => {
     render(<Thermostats />);
     await settled();
-    const head = within(cardOf("Upstairs")).getByRole("button", { name: /Upstairs/ });
-    fireEvent.click(head);
+    const head = headOf("Upstairs");
+    expect(head).toHaveAttribute("aria-expanded", "false");
 
     await act(async () => {
       window.location.hash = `#thermostat-${UP}-fan`;

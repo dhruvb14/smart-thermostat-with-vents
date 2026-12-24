@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
   getThermostats,
   getRooms,
@@ -591,14 +591,8 @@ function ThermostatCard({
     </CollapsibleSection>
   );
 
-  const safetyFields = (only: "limits" | "protection" | "advanced") => (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateColumns: "repeat(auto-fill, minmax(min(220px, 100%), 1fr))",
-        gap: "1rem",
-      }}
-    >
+  const safetyFields = (only: "limits" | "protection" | "advanced", extra?: ReactNode) => (
+    <div className="field-grid">
       {SAFETY_FIELDS.filter((f) => f.section === only).map(
         ({ key, label, help, more, step, min, kind }) => {
           // Temp fields in `form` are already in display units (see useState
@@ -607,7 +601,7 @@ function ThermostatCard({
           const fieldLabel =
             kind === "absolute_temp" || kind === "delta_temp" ? `${label} (${unitLabel})` : label;
           return (
-            <div className="form-group" key={key} style={{ marginBottom: 0 }}>
+            <div className="form-group" key={key}>
               <label
                 className="form-label"
                 htmlFor={`thermo-${config.thermostat_entity_id}-${key}`}
@@ -632,6 +626,7 @@ function ThermostatCard({
           );
         }
       )}
+      {extra}
     </div>
   );
 
@@ -653,17 +648,29 @@ function ThermostatCard({
               {form.name || <span className="text-muted">(unnamed)</span>}
             </span>
             <span className="font-mono text-muted" style={{ fontSize: ".78rem" }}>
-              {config.thermostat_entity_id}
+              {/* Break a long entity id after its domain on narrow phones,
+                  never in the middle of a word. */}
+              {config.thermostat_entity_id.split(".").map((part, i) => (
+                <Fragment key={i}>
+                  {i > 0 && (
+                    <>
+                      .<wbr />
+                    </>
+                  )}
+                  {part}
+                </Fragment>
+              ))}
             </span>
           </span>
           {!cardOpen && <span className="tsec-summary">{cardSummary}</span>}
-          {!cardOpen && firstWarning && (
+          {!cardOpen && (firstWarning || dirty) && (
             <span className="tsec-chips">
-              <span className="badge badge-orange">{firstWarning}</span>
+              {firstWarning && <span className="badge badge-orange">{firstWarning}</span>}
+              {dirty && <span className="badge badge-blue">Edited</span>}
             </span>
           )}
         </button>
-        <div style={{ display: "flex", gap: ".5rem", flexWrap: "wrap" }}>
+        <div className="tsec-card-actions">
           {/* Eco Suspend (#500): top-of-card control, present only when Eco is
               in play for this thermostat — enabled on the thermostat, opted
               into by one of its rooms, or already suspended. */}
@@ -742,7 +749,46 @@ function ThermostatCard({
         {section(
           "protection",
           <>
-            {safetyFields("protection")}
+            {safetyFields(
+              "protection",
+              <>
+                {/* Outdoor-temperature cooling lockout (Issue #209). Nullable (blank =
+            disabled), so it is rendered outside the SAFETY_FIELDS loop. */}
+                <div className="form-group">
+                  <label
+                    className="form-label"
+                    htmlFor={`thermo-${config.thermostat_entity_id}-cooling-lockout`}
+                  >
+                    Cooling lockout — pause AC below ({unitLabel})
+                  </label>
+                  <input
+                    id={`thermo-${config.thermostat_entity_id}-cooling-lockout`}
+                    className="form-control"
+                    type="number"
+                    step="0.5"
+                    placeholder="Disabled"
+                    value={form.cooling_lockout_below_f ?? ""}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setForm((f) => ({
+                        ...f,
+                        cooling_lockout_below_f: raw === "" ? null : parseFloat(raw) || 0,
+                      }));
+                    }}
+                  />
+                  <div className="form-hint">
+                    Skip cooling cycles while it is colder than this outside. Recommended around
+                    55°F (about 13°C). Leave blank to disable.
+                  </div>
+                  <MoreHint>
+                    This protects the AC compressor from cold-weather operation (liquid slugging,
+                    evaporator coil icing). Requires the outside-temperature sensor, set under{" "}
+                    <a href={`#${HOUSE_DOM_ID}`}>House-wide settings</a> at the top of this page.
+                    Heat pumps are not supported.
+                  </MoreHint>
+                </div>
+              </>
+            )}
             {/* Overflow conditioning during the minimum-runtime hold (Issue #237).
           Boolean — rendered outside the SAFETY_FIELDS loop, which only
           handles numeric inputs. Only meaningful when min_cycle_runtime_min
@@ -788,42 +834,6 @@ function ThermostatCard({
                   overflow conditioning docs
                 </a>{" "}
                 for the tier-by-tier candidate selection.
-              </MoreHint>
-            </div>
-
-            {/* Outdoor-temperature cooling lockout (Issue #209). Nullable (blank =
-          disabled), so it is rendered outside the SAFETY_FIELDS loop. */}
-            <div className="form-group" style={{ maxWidth: 280, marginTop: "1rem" }}>
-              <label
-                className="form-label"
-                htmlFor={`thermo-${config.thermostat_entity_id}-cooling-lockout`}
-              >
-                Cooling lockout — pause AC below ({unitLabel})
-              </label>
-              <input
-                id={`thermo-${config.thermostat_entity_id}-cooling-lockout`}
-                className="form-control"
-                type="number"
-                step="0.5"
-                placeholder="Disabled"
-                value={form.cooling_lockout_below_f ?? ""}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  setForm((f) => ({
-                    ...f,
-                    cooling_lockout_below_f: raw === "" ? null : parseFloat(raw) || 0,
-                  }));
-                }}
-              />
-              <div className="form-hint">
-                Skip cooling cycles while it is colder than this outside. Recommended around 55°F
-                (about 13°C). Leave blank to disable.
-              </div>
-              <MoreHint>
-                This protects the AC compressor from cold-weather operation (liquid slugging,
-                evaporator coil icing). Requires the outside-temperature sensor, set under{" "}
-                <a href={`#${HOUSE_DOM_ID}`}>House-wide settings</a> at the top of this page. Heat
-                pumps are not supported.
               </MoreHint>
             </div>
           </>
@@ -976,53 +986,47 @@ function ThermostatCard({
                 so the HVAC works less. Off by default; a room can still opt in individually.
               </div>
             </div>
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))",
-                gap: "1rem",
-              }}
-            >
-              {ECO_NUMERIC_FIELDS.map(({ key, label, help, step, kind }) => {
-                const fieldLabel = `${label} (${unitLabel})`;
-                return (
-                  <div className="form-group" key={key} style={{ marginBottom: 0 }}>
-                    <label
-                      className="form-label"
-                      htmlFor={`thermo-${config.thermostat_entity_id}-${key}`}
-                    >
-                      {fieldLabel}
-                    </label>
-                    <input
-                      id={`thermo-${config.thermostat_entity_id}-${key}`}
-                      className="form-control"
-                      type="number"
-                      step={step}
-                      value={(form[key] as number) ?? ""}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value) || 0;
-                        setForm((f) => ({ ...f, [key]: v }));
-                      }}
-                    />
-                    <div className="form-hint">
-                      {kind === "absolute_temp" ? "Outdoor temperature. " : "Difference. "}
-                      {help}
+            {(["cooling", "heating", "shared"] as const).map((group) => (
+              <div key={group} className="field-grid" style={{ marginTop: "1rem" }}>
+                {ECO_NUMERIC_FIELDS.filter((f) => f.group === group).map(
+                  ({ key, label, help, step }) => (
+                    <div className="form-group" key={key}>
+                      <label
+                        className="form-label"
+                        htmlFor={`thermo-${config.thermostat_entity_id}-${key}`}
+                      >
+                        {`${label} (${unitLabel})`}
+                      </label>
+                      <input
+                        id={`thermo-${config.thermostat_entity_id}-${key}`}
+                        className="form-control"
+                        type="number"
+                        step={step}
+                        value={(form[key] as number) ?? ""}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value) || 0;
+                          setForm((f) => ({ ...f, [key]: v }));
+                        }}
+                      />
+                      <div className="form-hint">{help}</div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  )
+                )}
+              </div>
+            ))}
             <div style={{ marginTop: ".75rem", maxWidth: 560 }}>
-              <EcoWorkedExample
-                params={{
-                  coolingThreshold: form.eco_cooling_outdoor_threshold,
-                  coolingFullDrift: form.eco_cooling_full_drift_temp,
-                  coolingMaxDrift: form.eco_cooling_max_drift,
-                  heatingThreshold: form.eco_heating_outdoor_threshold,
-                  heatingFullDrift: form.eco_heating_full_drift_temp,
-                  heatingMaxDrift: form.eco_heating_max_drift,
-                }}
-              />
+              <MoreHint label="Worked examples">
+                <EcoWorkedExample
+                  params={{
+                    coolingThreshold: form.eco_cooling_outdoor_threshold,
+                    coolingFullDrift: form.eco_cooling_full_drift_temp,
+                    coolingMaxDrift: form.eco_cooling_max_drift,
+                    heatingThreshold: form.eco_heating_outdoor_threshold,
+                    heatingFullDrift: form.eco_heating_full_drift_temp,
+                    heatingMaxDrift: form.eco_heating_max_drift,
+                  }}
+                />
+              </MoreHint>
             </div>
           </>
         )}
@@ -1032,9 +1036,8 @@ function ThermostatCard({
           "vacation",
           <>
             <div className="form-hint" style={{ marginBottom: ".75rem" }}>
-              Vacation mode is enabled system-wide from the Dashboard and applies to all
-              thermostats. Configure below how <em>this</em> thermostat should hold temperature
-              while vacation mode is active.
+              Vacation mode is turned on for the whole house from the Dashboard. These settings
+              choose how <em>this</em> thermostat holds temperature while it is on.
             </div>
 
             <div className="form-group" style={{ maxWidth: 400 }}>
@@ -1080,57 +1083,67 @@ function ThermostatCard({
                       ambient sensor — your rooms&apos; temperature sensors are not consulted, so a
                       single room can drift well past its limits without the system reacting.
                     </strong>{" "}
-                    The bounds are commanded exactly as configured — in this mode the equipment
-                    applies its own hysteresis — but it also has{" "}
-                    <strong>no compressor off-time protection</strong>: the system never commands
-                    this thermostat off, so it has no stop to measure the lockout from. For per-room
-                    protection and short-cycle protection while you are away,{" "}
-                    <strong>Single setpoint</strong> is recommended.
+                    <MoreHint>
+                      The bounds are commanded exactly as configured — in this mode the equipment
+                      applies its own hysteresis — but it also has{" "}
+                      <strong>no compressor off-time protection</strong>: the system never commands
+                      this thermostat off, so it has no stop to measure the lockout from. For
+                      per-room protection and short-cycle protection while you are away,{" "}
+                      <strong>Single setpoint</strong> is recommended.
+                    </MoreHint>
                   </>
                 ) : (
                   <>
-                    For thermostats that only support a single target temperature at a time. Rather
-                    than turning the HVAC off, the system parks it in a{" "}
-                    <strong>recovered direction</strong> — the same mode as the thermostat&apos;s
-                    last completed cycle, or whichever bound is nearer when it has no cycle history
-                    yet — sitting the setpoint on the idle side of the live reading by the
-                    configured <strong>Overshoot delta</strong>, so the equipment does not call for
-                    heat or cooling on its own. If the temperature drops below{" "}
+                    For thermostats that take one target at a time. The thermostat is parked instead
+                    of turned off, and runs only when the house leaves{" "}
                     <strong>
-                      {form.min_setpoint}
-                      {unitLabel}
-                    </strong>{" "}
-                    it heats to{" "}
-                    <strong>
-                      {vacationHoldTarget(
-                        form.min_setpoint,
-                        form.deadband,
-                        form.max_setpoint,
-                        "heat"
-                      )}
+                      {form.min_setpoint}–{form.max_setpoint}
                       {unitLabel}
                     </strong>
-                    ; if it rises above{" "}
-                    <strong>
-                      {form.max_setpoint}
-                      {unitLabel}
-                    </strong>{" "}
-                    it cools to{" "}
-                    <strong>
-                      {vacationHoldTarget(
-                        form.max_setpoint,
-                        form.deadband,
-                        form.min_setpoint,
-                        "cool"
-                      )}
-                      {unitLabel}
-                    </strong>
-                    , then returns to parking rather than turning off. Recovering one{" "}
-                    <strong>deadband</strong> past the limit rather than stopping on it keeps the
-                    hold from switching on and off at the boundary for the whole trip. Stopping the
-                    compressor also re-arms the <strong>Min cycle off-time</strong> lockout above.
-                    This is the only mode that can also watch each room&apos;s own sensor — see
-                    below.
+                    .
+                    <MoreHint>
+                      Rather than turning the HVAC off, the system parks it in a{" "}
+                      <strong>recovered direction</strong> — the same mode as the thermostat&apos;s
+                      last completed cycle, or whichever bound is nearer when it has no cycle
+                      history yet — sitting the setpoint on the idle side of the live reading by the
+                      configured <strong>Overshoot delta</strong>, so the equipment does not call
+                      for heat or cooling on its own. If the temperature drops below{" "}
+                      <strong>
+                        {form.min_setpoint}
+                        {unitLabel}
+                      </strong>{" "}
+                      it heats to{" "}
+                      <strong>
+                        {vacationHoldTarget(
+                          form.min_setpoint,
+                          form.deadband,
+                          form.max_setpoint,
+                          "heat"
+                        )}
+                        {unitLabel}
+                      </strong>
+                      ; if it rises above{" "}
+                      <strong>
+                        {form.max_setpoint}
+                        {unitLabel}
+                      </strong>{" "}
+                      it cools to{" "}
+                      <strong>
+                        {vacationHoldTarget(
+                          form.max_setpoint,
+                          form.deadband,
+                          form.min_setpoint,
+                          "cool"
+                        )}
+                        {unitLabel}
+                      </strong>
+                      , then returns to parking rather than turning off. Recovering one{" "}
+                      <strong>deadband</strong> past the limit rather than stopping on it keeps the
+                      hold from switching on and off at the boundary for the whole trip. Stopping
+                      the compressor also re-arms the <strong>Min cycle off-time</strong> lockout
+                      (Equipment protection). This is the only mode that can also watch each
+                      room&apos;s own sensor (per-room safety cycles, next).
+                    </MoreHint>
                   </>
                 )}
               </div>
@@ -1161,8 +1174,8 @@ function ThermostatCard({
                   <>
                     Unavailable in <strong>Range</strong> mode. A heat_cool thermostat decides
                     heating vs cooling itself from its built-in sensor, so Plenum cannot direct a
-                    cycle for a single room. Switch to <strong>Single setpoint</strong> above to use
-                    this.
+                    cycle for a single room. Set Vacation HVAC mode to{" "}
+                    <strong>Single setpoint</strong> to use this.
                   </>
                 ) : (
                   <>
@@ -1171,11 +1184,14 @@ function ThermostatCard({
                       {form.min_setpoint}–{form.max_setpoint}
                       {unitLabel}
                     </strong>{" "}
-                    envelope while you are away starts a real cycle — so it appears on the Cycles
-                    tab and the event log, and short-cycle protection applies as usual. Every other
-                    room&apos;s vent stays open to share the conditioned air, closing only once that
-                    room comes within its deadband of the opposite limit. Turn off to fall back to
-                    holding the whole house on the thermostat&apos;s own sensor alone.
+                    envelope while you are away starts a real cycle.
+                    <MoreHint>
+                      It appears on the Cycles tab and the event log, and short-cycle protection
+                      applies as usual. Every other room&apos;s vent stays open to share the
+                      conditioned air, closing only once that room comes within its deadband of the
+                      opposite limit. Turn off to fall back to holding the whole house on the
+                      thermostat&apos;s own sensor alone.
+                    </MoreHint>
                   </>
                 )}
               </div>
@@ -1330,10 +1346,10 @@ function ThermostatCard({
         {section(
           "advanced",
           <>
-            {safetyFields("advanced")}
-            {/* Drift correction — rendered separately because max depends on cycle_timeout_hours */}
-            <div style={{ marginTop: "1rem" }}>
-              <div className="form-group" style={{ maxWidth: 280 }}>
+            {safetyFields(
+              "advanced",
+              // Drift correction: its max depends on cycle_timeout_hours.
+              <div className="form-group">
                 <label
                   className="form-label"
                   htmlFor={`thermo-${config.thermostat_entity_id}-drift`}
@@ -1360,7 +1376,7 @@ function ThermostatCard({
                   {Math.floor(form.cycle_timeout_hours * 60)} min).
                 </div>
               </div>
-            </div>
+            )}
           </>
         )}
       </div>
@@ -1491,15 +1507,19 @@ function SensorStalenessCard({
   };
 
   return (
-    <div className="card" style={{ marginBottom: "1rem" }}>
-      <div className="card-title">Sensor-staleness threshold</div>
-      <div className="form-hint" style={{ marginBottom: ".75rem" }}>
-        Temperature sensor readings older than this are excluded from the room temperature average
-        so the engine never drives control decisions off stale data (Issue&nbsp;#211).
-        Battery-powered Zigbee/Z-Wave sensors that drop off the mesh keep showing their last numeric
-        value in Home Assistant — without this guard, that stale value would silently poison the
-        average. Typical: <strong>30 min</strong>. Increase if your sensors report infrequently;
-        decrease if you want a tighter check.
+    <div className="tsec-sub">
+      <div className="tsec-sub-title">Sensor-staleness threshold</div>
+      <div className="form-hint">
+        Room temperature readings older than this are left out of the room average. Typical:{" "}
+        <strong>30 min</strong>.
+      </div>
+      <div style={{ marginBottom: ".75rem" }}>
+        <MoreHint>
+          Battery-powered Zigbee/Z-Wave sensors that drop off the mesh keep showing their last value
+          in Home Assistant, and without this guard that stale value would quietly skew the average
+          (Issue&nbsp;#211). Raise it if your sensors report infrequently; lower it for a tighter
+          check.
+        </MoreHint>
       </div>
       {loading ? (
         // No input exists until the GET lands, so there is nothing for a late
@@ -1577,11 +1597,12 @@ export default function Thermostats() {
   // pre-scoped to the card it was opened from.
   const [ecoSuspendFor, setEcoSuspendFor] = useState<{ thermostat?: string } | null>(null);
   // Collapsible sections (#786). The page owns what is open so "Expand all"
-  // and deep links reach every card. Every section starts collapsed and every
-  // thermostat card starts expanded. Nothing is remembered between visits, so
-  // each E2E test (and each update/verify pass) starts from the same state.
+  // and deep links reach every card. Every thermostat card starts collapsed to
+  // its summary row, and every section inside it starts collapsed too.
+  // Nothing is remembered between visits, so each E2E test (and each
+  // update/verify pass) starts from the same state.
   const [openSections, setOpenSections] = useState<ReadonlySet<string>>(new Set());
-  const [collapsedCards, setCollapsedCards] = useState<ReadonlySet<string>>(new Set());
+  const [openCards, setOpenCards] = useState<ReadonlySet<string>>(new Set());
   const [outsideEntity, setOutsideEntity] = useState<string | null | undefined>(undefined);
   const [staleAfterMin, setStaleAfterMin] = useState<number | null>(null);
 
@@ -1639,11 +1660,7 @@ export default function Thermostats() {
       setOpenSections((cur) => new Set(cur).add(openKey));
       if (card !== null) {
         const openCard = card;
-        setCollapsedCards((cur) => {
-          const next = new Set(cur);
-          next.delete(openCard);
-          return next;
-        });
+        setOpenCards((cur) => new Set(cur).add(openCard));
       }
       // After React has shown the panel. jsdom has no scrollIntoView.
       setTimeout(() => document.getElementById(hash)?.scrollIntoView?.({ block: "start" }), 0);
@@ -1659,13 +1676,16 @@ export default function Thermostats() {
       CARD_SECTIONS.map((sec) => sectionKey(c.thermostat_entity_id, sec.id))
     ),
   ];
-  const allOpen = collapsedCards.size === 0 && allKeys.every((k) => openSections.has(k));
+  const allCards = configs.map((c) => c.thermostat_entity_id);
+  const allOpen =
+    allCards.every((id) => openCards.has(id)) && allKeys.every((k) => openSections.has(k));
   const toggleAll = () => {
     if (allOpen) {
       setOpenSections(new Set());
+      setOpenCards(new Set());
     } else {
       setOpenSections(new Set(allKeys));
-      setCollapsedCards(new Set());
+      setOpenCards(new Set(allCards));
     }
   };
 
@@ -1764,9 +1784,9 @@ export default function Thermostats() {
             }
             isOpen={(sec) => openSections.has(sectionKey(c.thermostat_entity_id, sec))}
             onToggleSection={(sec) => toggleKey(sectionKey(c.thermostat_entity_id, sec))}
-            cardOpen={!collapsedCards.has(c.thermostat_entity_id)}
+            cardOpen={openCards.has(c.thermostat_entity_id)}
             onToggleCard={() =>
-              setCollapsedCards((cur) => {
+              setOpenCards((cur) => {
                 const next = new Set(cur);
                 if (next.has(c.thermostat_entity_id)) next.delete(c.thermostat_entity_id);
                 else next.add(c.thermostat_entity_id);

@@ -650,12 +650,14 @@ body {
   margin: 0;
   font: inherit;
 }
+/* Chevron | title | summary | chips. The title column has a fixed width so
+   every summary on a card starts at the same x. */
 .tsec-toggle {
   all: unset;
   box-sizing: border-box;
   width: 100%;
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 13.5rem) minmax(0, 1fr) auto;
   align-items: center;
   gap: 0.25rem 0.75rem;
   padding: 0.8rem 0.25rem;
@@ -669,16 +671,13 @@ body {
   border-radius: 6px;
 }
 .tsec-chevron {
-  flex: none;
   color: var(--gray-600);
 }
 .tsec-title {
   font-weight: 600;
   font-size: 0.95rem;
-  min-width: 11rem;
 }
 .tsec-summary {
-  flex: 1 1 16rem;
   min-width: 0;
   font-size: 0.82rem;
   color: var(--gray-600);
@@ -687,31 +686,66 @@ body {
   display: flex;
   gap: 0.4rem;
   flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .tsec-panel {
   padding: 0.25rem 0.25rem 1.25rem 1.6rem;
 }
+/* Thermostat card header: the name toggle and the action buttons share one
+   row on every screen width, so Remove never drops onto a line of its own. */
 .tsec-card-head {
   display: flex;
-  justify-content: space-between;
   align-items: flex-start;
   gap: 0.75rem;
-  flex-wrap: wrap;
 }
 .tsec-card-head .tsec-toggle {
-  width: auto;
-  flex: 1 1 18rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  grid-template-columns: 14px auto minmax(0, 1fr) auto;
+  align-items: start;
   padding: 0;
-  align-items: flex-start;
 }
 .tsec-card-head .tsec-chevron {
   margin-top: 0.35rem;
 }
+.tsec-card-head .tsec-summary {
+  margin-top: 0.2rem;
+}
 .tsec-card-name {
   display: flex;
   flex-direction: column;
-  min-width: 11rem;
+  min-width: 0;
 }
+.tsec-card-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.tsec-card-actions > .btn {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .tsec-toggle,
+  .tsec-card-head .tsec-toggle {
+    grid-template-columns: 14px minmax(0, 1fr);
+  }
+  .tsec-summary,
+  .tsec-chips {
+    grid-column: 2;
+  }
+  .tsec-chips {
+    justify-content: flex-start;
+  }
+  .tsec-panel {
+    padding-left: 0.25rem;
+  }
+  .tsec-card-actions {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+}
+/* House-wide settings: one card, its two settings separated by a rule. */
 .tsec-house {
   padding-top: 0.2rem;
   padding-bottom: 0.2rem;
@@ -720,8 +754,34 @@ body {
 .tsec-house > .tsec {
   border-top: none;
 }
-.tsec-house .tsec-panel {
-  padding-left: 0;
+.tsec-sub + .tsec-sub {
+  border-top: 1px solid var(--gray-200);
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+}
+.tsec-sub-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--gray-900);
+}
+/* Number fields in rows. Each field is a subgrid over four rows (label,
+   input, hint, More), so when one label wraps to two lines every input in
+   that row still lines up. */
+.field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+.field-grid > .form-group {
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  margin-bottom: 0;
+}
+.field-grid > .form-group > .form-label {
+  align-self: end;
 }
 .tsec-save-bar {
   position: sticky;

@@ -89,10 +89,10 @@ export default function CollapsibleSection({
  * The rest of a long help text, behind a "More" disclosure. The first
  * sentence stays visible above it.
  */
-export function MoreHint({ children }: { children: ReactNode }) {
+export function MoreHint({ children, label = "More" }: { children: ReactNode; label?: string }) {
   return (
     <details className="form-hint more-hint">
-      <summary>More</summary>
+      <summary>{label}</summary>
       <div className="more-hint-body">{children}</div>
     </details>
   );

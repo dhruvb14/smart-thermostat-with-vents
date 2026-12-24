@@ -402,9 +402,12 @@ Rules of the house:
    `e2e/tests/thermostat-sections.spec.ts` loops over that file and takes one
    element screenshot per section, and `Thermostats.sections.test.tsx` fails
    when the page renders a section the file does not list. Adding a section
-   means one JSON entry, and the goldens follow. A spec that fills a field in a
-   collapsed section must open it first (`Expand all`): Playwright waits for an
-   input to be visible before `fill`, and times out on a hidden one.
+   means one JSON entry, and the goldens follow. Thermostat cards start
+   collapsed too, so a spec that fills a field must open the card and the
+   section first (`Expand all` does both): Playwright waits for an input to be
+   visible before `fill`, and times out on a hidden one. An element screenshot
+   of a section taller than the viewport scrolls, so the spec unpins the sticky
+   nav, or it paints over a different strip of each capture.
 
 ---
 

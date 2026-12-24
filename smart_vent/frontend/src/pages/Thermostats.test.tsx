@@ -798,8 +798,10 @@ describe("Thermostats Page — vacation mode selector", () => {
     const toggle = screen.getByLabelText(/Run per-room safety cycles during vacation/i);
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
-    // The single-setpoint hint points at the per-room control below it.
-    expect(screen.getByText(/only mode that can also watch each room/i)).toBeVisible();
+    // The single-setpoint hint (behind its More) points at the per-room control.
+    const ref = screen.getByText(/only mode that can also watch each room/i);
+    (ref.closest("details") as HTMLDetailsElement).open = true;
+    expect(ref).toBeVisible();
 
     fireEvent.click(toggle);
     const card = toggle.closest(".card") as HTMLElement;
