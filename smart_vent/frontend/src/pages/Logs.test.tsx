@@ -134,6 +134,10 @@ let wsHandler: ((e: { type: string; data: unknown }) => void) | null = null;
 describe("Logs page (one day at a time)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps queued mockResolvedValueOnce values, so a test that
+    // fails before using them would hand them to the next test.
+    vi.mocked(api.getEventLogs).mockReset();
+    vi.mocked(api.getLogs).mockReset();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);
     vi.mocked(api.getEventLogs).mockResolvedValue([evt()]);
@@ -610,8 +614,12 @@ describe("Logs page (one day at a time)", () => {
       }
     }
     vi.stubGlobal("IntersectionObserver", FakeObserver);
-    const scrollTo = (name: string, isIntersecting = true) => {
-      const o = observers.find((x) => !x.off && x.el.textContent === name)!;
+    // The page attaches its observer in a passive effect, which can run after
+    // the awaited text is already on screen, so wait for the observer itself.
+    const scrollTo = async (name: string, isIntersecting = true) => {
+      const live = () => observers.find((x) => !x.off && x.el.textContent === name);
+      await waitFor(() => expect(live()).toBeDefined());
+      const o = live()!;
       act(() =>
         o.cb(
           [{ isIntersecting } as IntersectionObserverEntry],
@@ -634,14 +642,14 @@ describe("Logs page (one day at a time)", () => {
       await screen.findByText("Row 1000");
 
       // Approaching, but not yet within the margin: nothing loads.
-      scrollTo("Load more", false);
+      await scrollTo("Load more", false);
       expect(api.getEventLogs).toHaveBeenCalledTimes(1);
 
-      scrollTo("Load more");
+      await scrollTo("Load more");
       expect(await screen.findByText("Row 798")).toBeInTheDocument();
       expect(lastEventCall().offset).toBe(200);
 
-      scrollTo("Continue to Friday ›");
+      await scrollTo("Continue to Friday ›");
       expect(await screen.findByText("Friday row")).toBeInTheDocument();
       expect(lastEventCall()).toEqual(expect.objectContaining(zonedDayBounds(NY, "2026-12-04")));
     } finally {

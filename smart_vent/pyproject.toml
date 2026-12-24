@@ -13,8 +13,9 @@ dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     "aiosqlite>=0.22.1",
     "apscheduler>=3.11.3",
     "python-dotenv>=1.2.4",
-    "mcp>=2.3.0",
-    "uvicorn>=0.56.0",
+    # MCP SDK v2: run the MCP conformance jobs after raising this floor.
+    "mcp>=2.4.0",
+    "uvicorn>=0.58.0",
     "python-dateutil>=2.9.0.post0",
     "uvloop>=0.24.0; sys_platform != 'win32'",
     "setuptools>=82.0.1",
@@ -28,7 +29,7 @@ dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     # the maintained successor to the deprecated authlib.jose submodule — does the
     # ID-token (JWT/JWKS) signature + claims validation. See backend/oidc.py;
     # backend/tests/test_oidc.py is the suite to run when bumping either floor.
-    "authlib>=1.9.11",
+    "authlib>=1.9.12",
     "joserfc>=1.8.0",
     # MQTT interface for HA automations (#519). asyncio-native wrapper over
     # paho-mqtt; only backend/mqtt/client.py imports it, so the bridge logic
@@ -44,10 +45,10 @@ dev = [
     "pytest-cov>=4.1.0",
     # A new ruff release may add lint/format rules; CI runs whatever this floor
     # resolves to, so run `ruff check` + `ruff format --check` whenever you raise it.
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     # CI also resolves the newest mypy, so a new release can add errors with no
     # change here (2.5.0 added two no-any-return findings): run mypy after it ships.
-    "mypy>=2.4.1",
+    "mypy>=2.5.0",
     "types-python-dateutil",
     # In-process MQTT broker (#519). Lets test_mqtt_real_broker.py drive the
     # real aiomqtt client over a real wire without Docker, so the CI mosquitto
