@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.45.0-beta.8 — building toward v0.45.0
+## 0.45.0-beta.9 — building toward v0.45.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -15,3 +15,4 @@
 - chore(deps): consolidate 9 Dependabot updates ([#798](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/798))
 - Thermostats page: collapsible sections with summaries (#786) ([#799](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/799))
 - CI: regenerate goldens first, verify only when they changed ([#801](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/801))
+- Keep non-temperature sensors out of room temperatures ([#802](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/802))
