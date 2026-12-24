@@ -4,7 +4,7 @@ description: >
   The CI/CD machine of Plenum (smart-thermostat-with-vents): every GitHub Actions
   workflow job-by-job, container-ci's three build modes (normal PR / release PR /
   fork PR) and the PLENUM_IMAGE handoff, the visual-regression golden-screenshot
-  machinery (parallel F/C legs, update-then-verify, fan-in auto-commit bot),
+  machinery (parallel F/C legs, regenerate-then-verify-on-change, fan-in auto-commit bot),
   the tag→release-PR→publish release flow, branch protection, the failure-triage
   table for red checks, and the nightly ci-image cleanup. Load when a CI check
   fails, when a bot pushed "ci: update E2E golden screenshots" onto your branch,
@@ -225,20 +225,33 @@ rebases (see below).
 
 **`e2e` (matrix `unit: [F, C]`)**: obtain image (§2) → compose up HA (°C leg
 layers the celsius override) → mint HA token (`e2e/scripts/setup-ha.py`) →
-start Plenum → assert active unit matches the matrix → then a three-pass
-Playwright dance, always with
+start Plenum → assert active unit matches the matrix → then a
+regenerate-first Playwright flow (#800), always with
 `--grep-invert "Temperature round-trip|@auth"` (the round-trip spec mutates
 shared backend state and is covered by the `conversion` job instead; the
 `@auth`-tagged specs belong to the `e2e-auth` leg below, which runs with
 `require_auth=true` — the F/C legs run with auth off):
 
-1. **Run** (`continue-on-error: true`). All screenshots match committed
-   goldens → leg passes, nothing uploaded.
-2. **Regenerate** (only if pass 1 failed): `npx playwright test
-   --update-snapshots ...`. A non-screenshot failure (missing element,
-   timeout) fails here too — no spurious golden update.
-3. **Verify**: plain run again against the regenerated goldens. Only if this
-   passes does the leg stage **its own unit's PNGs only**, minus the auth
+1. **Run + regenerate** (`Run E2E tests and regenerate changed goldens`):
+   `npx playwright test --update-snapshots=changed ...`. In `changed` mode
+   (also the preset for a bare `--update-snapshots` since Playwright 1.50)
+   a golden is rewritten only when `toHaveScreenshot` reports a mismatch
+   beyond `maxDiffPixels`; missing goldens are written; a golden within
+   tolerance is not touched (verified in the 1.65.0 source,
+   `node_modules/playwright/lib/matchers/expect.js` — `writeFiles` runs only
+   on `errorMessage`). Mismatches therefore don't fail this step; a
+   non-screenshot failure (missing element, timeout, a screenshot that never
+   stabilises: "Failed to re-generate expected") does, and nothing uploads.
+   No `continue-on-error` any more — so a flaky non-screenshot failure turns
+   the leg red immediately (the old detection pass absorbed it).
+2. **Detect** (`Detect regenerated goldens`, id `goldens`):
+   `git status --porcelain --untracked-files=all -- e2e/screenshots/`.
+   Empty → output `changed=false`, the leg is done after ONE pass (the same
+   cost as a clean run under the old three-pass flow).
+3. **Verify** (only if `changed == 'true'`): plain run against the
+   regenerated goldens — proves they're stable on a second render and that
+   the specs are idempotent on one stack. Only if this passes does the leg
+   stage **its own unit's PNGs only**, minus the auth
    leg's goldens, via `e2e/scripts/stage-goldens.py --leg F|C` (this leg
    never regenerates the auth screens — they're grep-inverted out — so a stale
    sweep-in of them here could non-deterministically clobber a fresh golden
@@ -254,7 +267,7 @@ shared backend state and is covered by the `conversion` job instead; the
 starts the same image with auth enabled, asserts `GET /api/rooms` with no
 credential 401s, authenticates the Playwright harness by injecting a session
 cookie signed with the stack's pinned `PLENUM_SESSION_SECRET`
-(`e2e/auth-cookie.ts`), then runs the identical three-pass dance but scoped to
+(`e2e/auth-cookie.ts`), then runs the identical regenerate → detect → verify-on-change flow but scoped to
 `--grep "@auth"` — covering the login screen, the MCP-token card, and the
 settings "Signed in / Log out" state. Its regenerated PNGs — every
 `toHaveScreenshot()` name in `e2e/tests/auth.spec.ts`, read from the spec by
@@ -313,8 +326,9 @@ Push semantics and races:
   (belt-and-braces: `container-ci.yml`'s `changes` job classifies a
   goldens-only diff as docs-only, so even a manual re-run of the same diff
   would skip the pipeline — see #412).
-- **The legs go GREEN on the run that rewrote the goldens** (#415): pass 1 is
-  `continue-on-error`, so a leg whose regenerate+verify pass succeeds
+- **The legs go GREEN on the run that rewrote the goldens** (#415): a
+  screenshot mismatch never fails the regenerate pass (#800; before that,
+  pass 1 was `continue-on-error`), so a leg whose regenerate+verify pass succeeds
   concludes success. The signals that a rewrite happened are the bot commit
   itself and the PR comment the `commit-goldens` job posts (`Announce the
   golden rewrite on the PR` step) listing every changed PNG — review them
@@ -414,8 +428,8 @@ in GitHub repo settings.
 | `Python (pytest)` fails in `test_license_headers.py` | new source file without the `SPDX-License-Identifier: AGPL-3.0-or-later` header, or a license field/label changed in one place only | add the header on line 1 (line 2 after a shebang/doctype); keep every license field on `AGPL-3.0-or-later` |
 | `Python (pytest)` fails in `test_api_spec_enforcement.py` | new `/api/` route without `@docs` + `@response_schema` | add the decorators |
 | `Frontend (ESLint + Prettier)` coverage failure | below `vite.config.ts` thresholds — lines 94.2, functions 91.3, branches 79.9, statements 92.0 as of 2026-09; see `plenum-validation-and-qa` | add tests → `plenum-validation-and-qa` |
-| `E2E visual regression (F)/(C)` or `(auth)` red, then a bot commit `ci: update E2E golden screenshots (F + C)` appears | screenshots drifted (your UI change, or environment jitter on a UI-touching PR — §3) | `git fetch`/pull the bot commit, review every changed PNG in the diff like code; red legs on *that* run are expected and clear on the next run |
-| Visual legs red, **no** bot commit | regenerate or verify pass also failed → a real breakage (missing element, timeout), or new volatile UI | download `playwright-results-F/C`/`-auth` artifact; wrap new timers/feeds/clocks in `<Frozen>` (`frontend/src/ci.tsx`) |
+| `E2E visual regression (F)/(C)` or `(auth)` green, and a bot commit `ci: update E2E golden screenshots (F + C)` appears | screenshots drifted (your UI change, or environment jitter on a UI-touching PR — §3); the legs stay green on a rewrite (#415) | `git fetch`/pull the bot commit, review every changed PNG in the diff like code |
+| Visual legs red, **no** bot commit | the regenerate pass failed for a non-screenshot reason (missing element, timeout, a screenshot that never stabilised — a flake now fails here too, #800), or the verify pass failed → a real breakage or new volatile UI | download `playwright-results-F/C`/`-auth` artifact; wrap new timers/feeds/clocks in `<Frozen>` (`frontend/src/ci.tsx`) |
 | `Frontend (ESLint + Prettier)` fails on `no-restricted-syntax` naming `toLocaleString` / `toISOString` | a component formatted or parsed a time itself (#729) | go through `useTimeZone()` / `<Time>` (`frontend/src/time.ts` is the only allowed caller) — see `docs/time-zones.md` |
 | A visual leg fails in `time-zones.spec.ts` (no screenshot involved) | the UI read a picker in the browser zone, or the stack's `TIMEZONE` is no longer `America/New_York` | the spec views a New York house from `Asia/Tokyo` and checks the stored instant; fix the conversion, not the expected value |
 | Goldens never stabilise across runs (bot commits every run) | time-varying UI not frozen | `<Frozen>` wrap — see CLAUDE.md pitfall 8 |
@@ -493,6 +507,10 @@ raise was possible because `smart_vent/Dockerfile` now also strips
 build-time-only `pip`, whose vendored manifest (`pip/_vendor/vendor.txt`) was
 Trivy's source for the image's last three findings — `msgpack==1.1.2` (HIGH)
 and `setuptools==70.3.0` (HIGH + MEDIUM) — leaving the image scanning clean.
+
+Amended **2026-12-24** for #800: the visual legs run regenerate-first
+(`--update-snapshots=changed`), detect change with `git status`, and verify
+only when goldens changed (§3). Re-verify: `grep -n 'update-snapshots\|goldens.outputs' .github/workflows/container-ci.yml`.
 
 Re-verify before trusting:
 

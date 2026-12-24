@@ -195,14 +195,16 @@ git commit -m "add E2E golden screenshots"
   backend or docs-only PR skips these jobs (they report "skipped", which satisfies branch
   protection).
 - HA startup waits for the Docker healthcheck to pass (`docker compose up --wait`) before attempting token creation — this avoids the 1.5 GB image-pull race that caused earlier token failures.
-- If a screenshot differs from the committed golden, CI does not just fail: it re-runs with
-  `--update-snapshots`, verifies the regenerated goldens actually pass, and (only if that
-  succeeds) uploads them as a `goldens-F` / `goldens-C` / `goldens-auth` artifact. A fan-in
+- Each leg's first pass runs with `--update-snapshots=changed`, which rewrites only goldens
+  whose pixels differ beyond the comparison threshold (and writes missing ones). If that
+  leaves `e2e/screenshots/` unchanged, the leg is done after one pass. If a screenshot
+  changed, CI does not just fail: it runs a second, normal pass to verify the regenerated
+  goldens, and (only if that succeeds) uploads them as a `goldens-F` / `goldens-C` / `goldens-auth` artifact. A fan-in
   `Commit updated goldens` job downloads those and pushes a single `ci: update E2E golden
   screenshots` commit back onto the PR branch — review the changed PNGs in that commit like
   any other code change; a green run does not mean nothing rendered differently.
 - Test results (including Playwright's own diff/actual/expected images) are uploaded only when
-  a run fails for a non-screenshot reason, as `playwright-results-F` / `-C` / `-auth`
+  a run fails for a non-screenshot reason (or the verify pass fails), as `playwright-results-F` / `-C` / `-auth`
   (14-day retention).
 - To trigger a manual run: `Actions → Container CI → Run workflow` (this runs the whole
   pipeline — build, smoke test, conversion round-trip, and both visual-regression legs — not
