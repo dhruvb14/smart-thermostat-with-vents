@@ -99,6 +99,11 @@ test.describe.serial("Misconfigured room sensor banner (#782)", () => {
       fullPage: true,
     });
 
+    // The element shots below can be taller than the phone viewport, and the
+    // sticky nav then paints over part of them (thermostat-sections.spec.ts
+    // has the same fix). A static nav sits where the sticky one did.
+    await page.addStyleTag({ content: ".nav { position: static !important; }" });
+
     // The banner's own link takes the operator to the fix.
     await markDocument(page);
     await banner.getByRole("link", { name: "Rooms" }).click();
