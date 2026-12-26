@@ -1676,6 +1676,32 @@ describe("Thermostats Page — fan after cycles and circulation (#779)", () => {
     expect(api.updateThermostat).not.toHaveBeenCalled();
   });
 
+  it("shows the lockout fan drop in °C and saves it as typed (#805, #231)", async () => {
+    vi.mocked(api.getThermostats).mockResolvedValue([
+      { ...mockThermostats[0], fan_lockout_cooling_min_drop: 0.9 },
+    ]);
+    render(
+      <UnitContext.Provider value={buildUnitContext("C")}>
+        <Thermostats />
+      </UnitContext.Provider>
+    );
+    await cardsSettled();
+    // toDisplayDelta(0.9 °F) = 0.5 °C: ×5/9 with no −32.
+    expect(parseFloat(input("lockout-drop").value)).toBeCloseTo(0.5, 2);
+    fireEvent.click(input("lockout"));
+    fireEvent.change(input("lockout-drop"), { target: { value: "0.4" } });
+    save();
+    await waitFor(() =>
+      expect(api.updateThermostat).toHaveBeenCalledWith(
+        "climate.test",
+        expect.objectContaining({
+          fan_lockout_cooling_enabled: true,
+          fan_lockout_cooling_min_drop: 0.4,
+        })
+      )
+    );
+  });
+
   it("refuses half-set quiet hours before saving", async () => {
     render(<Thermostats />);
     await cardsSettled();

@@ -35,7 +35,7 @@ from ..models import (
 )
 from ..sensor_kind import not_temperature
 from ..units import to_f
-from .fan_controller import FanController
+from .fan_controller import FanController, LockoutDemand
 from .room_manager import (
     ActiveRoom,
     OverflowCandidate,
@@ -911,6 +911,19 @@ class CycleEngine:
                                 "outside_temp": outside_temp,
                                 "cooling_lockout_below_f": threshold,
                             },
+                        )
+                    if tc.fan_lockout_cooling_enabled:
+                        # Fan cooling in place of the refused cycle (Issue
+                        # #805): the fan step after this tick decides whether
+                        # to run the blower for the rooms calling for cooling.
+                        self._fan.note_lockout(
+                            LockoutDemand(
+                                outside_temp=outside_temp,
+                                threshold=threshold,
+                                rooms=self._cooling_calls(
+                                    new_active_map, tc, outside_temp_f, off_schedule_ok
+                                ),
+                            )
                         )
                     await self._reset_setpoint_to_ambient(thermo_state, tc)
                     await self._maybe_reconcile(conn, in_vacation=in_vacation)
@@ -2814,6 +2827,39 @@ class CycleEngine:
                     vote, suppressed = "cool", False
 
         return vote, suppressed
+
+    def _cooling_calls(
+        self,
+        active_rooms: dict[str, ActiveRoom],
+        tc: ThermostatConfig,
+        outside_temp: float | None,
+        off_schedule_ok: dict[str, bool] | None,
+    ) -> dict[str, tuple[Room, float, float]]:
+        """The rooms voting for cooling, with their own reading (Issue #805).
+
+        Same vote as ``_infer_mode_from_room_temps``, except that a room with
+        no reading of its own is left out: a fan run for it could not tell
+        whether the room cooled.
+        """
+        calls: dict[str, tuple[Room, float, float]] = {}
+        for room_id, ar in active_rooms.items():
+            avg = self._get_avg_temp(ar.room)
+            if avg is None:
+                continue
+            effective = avg + ar.room.temp_offset
+            vote, _suppressed = self._suppression_vote(
+                ar.room,
+                effective,
+                ar.target_temp,
+                ar.source,
+                _effective_deadband(ar.room, tc.deadband, ar.deadband_override),
+                outside_temp,
+                tc,
+                bool(off_schedule_ok and off_schedule_ok.get(ar.room.id)),
+            )
+            if vote == "cool":
+                calls[room_id] = (ar.room, effective, ar.target_temp)
+        return calls
 
     async def _infer_mode_from_room_temps(
         self,

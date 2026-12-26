@@ -66,6 +66,10 @@ The lockout needs to know the outdoor temperature. The **outside-temperature sen
 
 If a lockout threshold is configured but the outdoor sensor is unset or unreadable, Plenum **fails open** — it allows the cooling cycle and logs a warning. A dropped sensor should not silently disable cooling for the whole house in summer; the warning makes the gap visible so it can be fixed.
 
+### Fan cooling in place of the AC
+
+A refused cooling cycle can be replaced by a capped fan-only run that checks the rooms actually cool (#805, off by default). See [fan cooling while the AC is locked out](./fan-circulation.md#fan-cooling-while-the-ac-is-locked-out).
+
 ### Related: pre-cool / pre-heat
 
 [Pre-cool / pre-heat](./precool-presence.md) is another outside-temperature-gated behavior: a per-room option to skip *presence-driven* heating/cooling when the weather will carry the room to target on its own. It is comfort/energy tuning rather than equipment protection, and the thermostat's min/max setpoint always overrides it so a coasting room never drifts past those bounds. Like the lockout, it is inert without a readable outside sensor.

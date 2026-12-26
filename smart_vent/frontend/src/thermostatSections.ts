@@ -176,6 +176,7 @@ export function sectionStatuses(
         minutes(form.fan_purge_cool_min, "", (n) => `${n} min after cooling`),
         minutes(form.fan_purge_heat_min, "", (n) => `${n} min after heating`),
         minutes(form.fan_circulation_min, "circulation off", (n) => `circulates ${n} min`),
+        form.fan_lockout_cooling_enabled ? "cools with the fan during the AC lockout" : "",
       ].filter(Boolean)
     : ["Off"];
 

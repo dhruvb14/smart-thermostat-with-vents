@@ -37,6 +37,9 @@ const DEADBAND = isCelsius ? "0.5" : "0.9";
 const OVERSHOOT_DELTA = isCelsius ? "0.3" : "0.5";
 const DEFAULT_TEMP = isCelsius ? "22" : "72";
 const COOLING_LOCKOUT = isCelsius ? "12" : "54";
+// Fan cooling during the lockout (Issue #805): the minimum drop is a DELTA,
+// 0.5°C ≡ 0.9°F, inside the backend's 0.1–5°F bound.
+const FAN_LOCKOUT_DROP = isCelsius ? "0.5" : "0.9";
 const SCHEDULE_TARGET = isCelsius ? "20" : "68";
 // Schedule deadband override (Issue #517). A DELTA, so it scales by 9/5 with
 // no +32 offset: 1°C ≡ 1.8°F, which round-trips exactly through 2dp storage.
@@ -81,7 +84,7 @@ test.describe(`Temperature round-trip (PLENUM_TEMP_UNIT=${UNIT})`, () => {
   test("thermostat fields persist exactly as entered (#231)", async ({
     page,
   }) => {
-    // @covers: default_temp, min_setpoint, max_setpoint, deadband, overshoot_delta, cooling_lockout_below_f
+    // @covers: default_temp, min_setpoint, max_setpoint, deadband, overshoot_delta, cooling_lockout_below_f, fan_lockout_cooling_min_drop
     await page.goto("/thermostats");
     await page.waitForSelector(".loading", {
       state: "detached",
@@ -112,6 +115,9 @@ test.describe(`Temperature round-trip (PLENUM_TEMP_UNIT=${UNIT})`, () => {
     await page
       .locator(`[id="thermo-${TC_ID}-cooling-lockout"]`)
       .fill(COOLING_LOCKOUT);
+    // The drop input is disabled until fan cooling is ticked on (#805).
+    await page.locator(idSel("fan-lockout")).check();
+    await page.locator(idSel("fan-lockout-drop")).fill(FAN_LOCKOUT_DROP);
 
     // Capture the PUT response — when this assertion fails the body text
     // surfaces the actual backend error (range/validation/etc) instead of
@@ -163,6 +169,10 @@ test.describe(`Temperature round-trip (PLENUM_TEMP_UNIT=${UNIT})`, () => {
     );
     expect(await readBack("cooling-lockout")).toBeCloseTo(
       parseFloat(COOLING_LOCKOUT),
+      1,
+    );
+    expect(await readBack("fan-lockout-drop")).toBeCloseTo(
+      parseFloat(FAN_LOCKOUT_DROP),
       1,
     );
   });

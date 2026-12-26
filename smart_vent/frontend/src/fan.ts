@@ -5,8 +5,10 @@
  * tests. The component lives in `components/FanSettings.tsx`; this file holds
  * no components, so fast-refresh stays happy.
  *
- * None of these fields is a temperature, so nothing here goes near the unit
- * contract: the form sends the numbers as typed.
+ * Fan cooling during the cooling lockout (Issue #805) lives here too. Its
+ * `fan_lockout_cooling_min_drop` is the one temperature (a delta): the form
+ * holds it in display units and sends it as typed, like every other
+ * temperature field; the backend converts and bounds it.
  */
 
 import type { FanRun, ThermostatConfig } from "./api";
@@ -20,6 +22,18 @@ export const FAN_IDLE_MIN_MIN = 10;
 export const FAN_IDLE_MAX_MIN = 720;
 export const FAN_DEFAULT_IDLE_MIN = 60;
 export const FAN_DEFAULT_MAX_HUMIDITY = 60;
+// Fan cooling during the cooling lockout (Issue #805): routes.py
+// `_FAN_LOCKOUT_INT_BOUNDS`, models.py defaults. The minimum drop's default
+// is in °F (FAN_LOCKOUT_DEFAULT_MIN_DROP_F); the form shows it converted.
+export const FAN_LOCKOUT_TRIAL_MIN_MIN = 5;
+export const FAN_LOCKOUT_TRIAL_MAX_MIN = 60;
+export const FAN_LOCKOUT_RUN_MIN_MIN = 5;
+export const FAN_LOCKOUT_RUN_MAX_MIN = 120;
+export const FAN_LOCKOUT_BACKOFF_MAX_MIN = 720;
+export const FAN_LOCKOUT_DEFAULT_TRIAL_MIN = 10;
+export const FAN_LOCKOUT_DEFAULT_RUN_MIN = 20;
+export const FAN_LOCKOUT_DEFAULT_BACKOFF_MIN = 60;
+export const FAN_LOCKOUT_DEFAULT_MIN_DROP_F = 0.3;
 
 const wholeIn = (value: number, lo: number, hi: number) =>
   Number.isInteger(value) && value >= lo && value <= hi;
@@ -29,7 +43,8 @@ export function fanFeatureOn(form: Partial<ThermostatConfig>): boolean {
   return (
     (form.fan_purge_heat_min ?? 0) > 0 ||
     (form.fan_purge_cool_min ?? 0) > 0 ||
-    (form.fan_circulation_min ?? 0) > 0
+    (form.fan_circulation_min ?? 0) > 0 ||
+    (form.fan_lockout_cooling_enabled ?? false)
   );
 }
 
@@ -60,12 +75,32 @@ export function fanError(form: Partial<ThermostatConfig>): string {
   if (start !== null && start === end) {
     return "Circulation quiet hours must start and end at different times";
   }
+  const trial = form.fan_lockout_cooling_trial_min ?? FAN_LOCKOUT_DEFAULT_TRIAL_MIN;
+  if (!wholeIn(trial, FAN_LOCKOUT_TRIAL_MIN_MIN, FAN_LOCKOUT_TRIAL_MAX_MIN)) {
+    return `The fan cooling check must come after a whole number of minutes from ${FAN_LOCKOUT_TRIAL_MIN_MIN} to ${FAN_LOCKOUT_TRIAL_MAX_MIN}`;
+  }
+  const cap = form.fan_lockout_cooling_max_min ?? FAN_LOCKOUT_DEFAULT_RUN_MIN;
+  if (!wholeIn(cap, FAN_LOCKOUT_RUN_MIN_MIN, FAN_LOCKOUT_RUN_MAX_MIN)) {
+    return `Fan cooling must run at most a whole number of minutes from ${FAN_LOCKOUT_RUN_MIN_MIN} to ${FAN_LOCKOUT_RUN_MAX_MIN}`;
+  }
+  if (trial > cap) {
+    return "The fan cooling check cannot come after the run's maximum length";
+  }
+  const backoff = form.fan_lockout_cooling_backoff_min ?? FAN_LOCKOUT_DEFAULT_BACKOFF_MIN;
+  if (!wholeIn(backoff, 0, FAN_LOCKOUT_BACKOFF_MAX_MIN)) {
+    return `The wait after fan cooling that did not work must be a whole number of minutes from 0 to ${FAN_LOCKOUT_BACKOFF_MAX_MIN}`;
+  }
+  const drop = form.fan_lockout_cooling_min_drop;
+  if (drop !== undefined && !(Number.isFinite(drop) && drop > 0)) {
+    return "The drop fan cooling must show has to be a number above 0";
+  }
   return "";
 }
 
 /** What a fan run is doing, for the Dashboard's zone card ("Fan after heating"). */
 export function fanRunLabel(run: FanRun): string {
   if (run.kind === "circulation") return "Circulating air";
+  if (run.kind === "lockout_cooling") return "Fan cooling (AC locked out)";
   if (run.direction === "cooling") return "Fan after cooling";
   if (run.direction === "heating") return "Fan after heating";
   return "Fan running";

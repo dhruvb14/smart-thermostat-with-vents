@@ -101,6 +101,14 @@ class TestThermostatColumns:
             60,
         )
         assert tc.fan_circulation_quiet_start is None and tc.fan_on_mode is None
+        # Fan cooling during the cooling lockout (Issue #805): off, 20 min cap.
+        assert tc.fan_lockout_cooling_enabled is False
+        assert (
+            tc.fan_lockout_cooling_trial_min,
+            tc.fan_lockout_cooling_min_drop,
+            tc.fan_lockout_cooling_max_min,
+            tc.fan_lockout_cooling_backoff_min,
+        ) == (10, 0.3, 20, 60)
 
     def test_a_null_integer_column_reads_its_default(self) -> None:
         class _Row(dict):
@@ -112,7 +120,9 @@ class TestThermostatColumns:
         row["vacation_safety_cycles"] = 1
         row["fan_circulation_idle_min"] = None
         row["fan_purge_max_humidity"] = None
+        row["fan_lockout_cooling_min_drop"] = None
         tc = db._row_to_tc(row)
+        assert tc.fan_lockout_cooling_min_drop == 0.3
         assert tc.fan_circulation_idle_min == 60
         assert tc.fan_purge_max_humidity is None, "NULL humidity means no limit"
 

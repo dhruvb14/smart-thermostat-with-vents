@@ -63,8 +63,8 @@ Three files must change together; `smart_vent/backend/tests/test_temperature_fie
 fails CI if any is missed:
 
 1. **Python registry**: `TEMPERATURE_FIELDS` dict in
-   `smart_vent/backend/api/routes.py` (line 425, 19 entries as of 2026-09,
-   v0.35.0 — up from 12 as of 2026-07; the growth includes the Eco Mode
+   `smart_vent/backend/api/routes.py` (grep the name; 20 entries as of 2026-12 with
+   #805's `fan_lockout_cooling_min_drop`, 19 as of v0.35.0, 12 as of 2026-07; the growth includes the Eco Mode
    (#404) threshold/drift/hysteresis fields and `target_temp`). Kind
    vocabulary (verified against the test's regex and the dict):
    `absolute` | `absolute_nullable` | `delta` | `delta_nullable`.
