@@ -570,8 +570,8 @@ export default function FanSettings({
       </div>
       <div className="form-hint">
         When the cooling lockout refuses to run the AC because it is too cold outside, run the fan
-        on its own instead, like a short cooling cycle, to bring the warm rooms down with cooler air
-        from the rest of the house and the ducts.
+        on its own instead, like a cooling cycle, to bring the warm rooms down with cooler air from
+        the rest of the house and the ducts.
       </div>
       <MoreHint>
         {`The run gets the first time above to start cooling: by then the rooms that asked for cooling must have dropped by at least the amount shown, or the fan stops and waits before it tries again. A run that is cooling keeps going past that time, with no limit, for as long as any of those rooms keeps reaching a new low; once none has dropped for the second time, they have leveled out and the fan stops. A sensor flicking one step up and back does not count as a drop. It also stops at once when one of those rooms warms ${shown(toDisplayDelta(FAN_LOCKOUT_RISE_F))}${unitLabel} above the lowest it read (and then waits), when the rooms reach their target, or when it is warm enough outside for the AC again, so the AC can start straight away. Rooms already at their target are held closed the same way as above. Quiet hours do not apply: this runs in place of a cooling cycle. Each run's temperatures and rates are in the log.`}
