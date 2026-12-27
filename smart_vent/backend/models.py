@@ -295,6 +295,20 @@ class ThermostatConfig:
     # (sensor_stale_after_min) skips the cooling purge rather than run it
     # unchecked.
     fan_humidity_entity_id: str | None = None
+    # Fan cooling while the outdoor cooling lockout blocks a cooling cycle
+    # (Issue #805). Off by default. When the lockout (cooling_lockout_below_f)
+    # refuses a cooling cycle that rooms are calling for, run the blower alone.
+    # After fan_lockout_cooling_trial_min the rooms that called must have
+    # dropped by at least fan_lockout_cooling_min_drop (a °F DELTA), or the run
+    # ends and the thermostat waits fan_lockout_cooling_backoff_min before
+    # trying again. A run that is cooling goes on until the rooms reach target
+    # or level out: no new low for fan_lockout_cooling_check_min. No overall
+    # limit.
+    fan_lockout_cooling_enabled: bool = False
+    fan_lockout_cooling_check_min: int = 10
+    fan_lockout_cooling_min_drop: float = 0.3
+    fan_lockout_cooling_trial_min: int = 20
+    fan_lockout_cooling_backoff_min: int = 60
     # Short-cycle protection (Issue #208). Rapid stop/start of a compressor is a
     # primary equipment-failure mode.
     # min_cycle_runtime_min: once a cycle starts, defer its normal completion
@@ -517,7 +531,7 @@ class FanRun:
 
     id: str
     thermostat_entity_id: str
-    kind: str  # 'purge' | 'circulation'
+    kind: str  # 'purge' | 'circulation' | 'lockout_cooling'
     started_at: datetime
     planned_end_at: datetime
     fan_mode_on: str  # the mode Plenum commanded ("on" for a fan switch)
@@ -525,7 +539,8 @@ class FanRun:
     # fan switch's state before, "off").
     fan_mode_before: str | None = None
     cycle_id: str | None = None  # the cycle a purge follows
-    direction: str | None = None  # 'heating' | 'cooling' for a purge
+    # 'heating' | 'cooling' for a purge; 'cooling' for a lockout_cooling run.
+    direction: str | None = None
     ended_at: datetime | None = None
     end_reason: str | None = None
     held_vents: list[str] = field(default_factory=list)  # vent entity ids
@@ -539,8 +554,9 @@ class FanRun:
 class FanRunStatus:
     """The fan run a zone is in right now (Issue #779), for status payloads."""
 
-    kind: str  # 'purge' | 'circulation'
-    # Cycle direction a purge follows ('heating' | 'cooling'); None for circulation.
+    kind: str  # 'purge' | 'circulation' | 'lockout_cooling'
+    # Cycle direction a purge follows ('heating' | 'cooling'); 'cooling' for a
+    # lockout_cooling run; None for circulation.
     direction: str | None
     started_at: datetime
     planned_end_at: datetime

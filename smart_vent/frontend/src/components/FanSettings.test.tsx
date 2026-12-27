@@ -4,7 +4,7 @@ import { useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import FanSettings from "./FanSettings";
 import * as api from "../api";
-import { TimeZoneContext, buildTimeZoneContext } from "../contexts";
+import { TimeZoneContext, UnitContext, buildTimeZoneContext, buildUnitContext } from "../contexts";
 
 vi.mock("../api");
 
@@ -26,19 +26,37 @@ const FAN_DEFAULTS = {
 /** The latest form the component handed back through setForm. */
 let latest: api.ThermostatConfig;
 
-function Harness({ initial }: { initial: Partial<api.ThermostatConfig> }) {
+function Harness({
+  initial,
+  lockoutSectionId,
+}: {
+  initial: Partial<api.ThermostatConfig>;
+  lockoutSectionId?: string;
+}) {
   const [form, setForm] = useState(
     () => ({ thermostat_entity_id: ENTITY, ...initial }) as api.ThermostatConfig
   );
   latest = form;
-  return <FanSettings entityId={ENTITY} form={form} setForm={setForm} />;
+  return (
+    <FanSettings
+      entityId={ENTITY}
+      form={form}
+      setForm={setForm}
+      lockoutSectionId={lockoutSectionId}
+    />
+  );
 }
 
-const renderFan = async (initial: Partial<api.ThermostatConfig> = FAN_DEFAULTS) => {
+const renderFan = async (
+  initial: Partial<api.ThermostatConfig> = FAN_DEFAULTS,
+  { unit = "F", lockoutSectionId }: { unit?: "F" | "C"; lockoutSectionId?: string } = {}
+) => {
   const view = render(
-    <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
-      <Harness initial={initial} />
-    </TimeZoneContext.Provider>
+    <UnitContext.Provider value={buildUnitContext(unit)}>
+      <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
+        <Harness initial={initial} lockoutSectionId={lockoutSectionId} />
+      </TimeZoneContext.Provider>
+    </UnitContext.Provider>
   );
   await act(async () => {});
   return view;
@@ -519,5 +537,92 @@ describe("FanSettings (#779) — fan switch", () => {
     vi.mocked(api.getEntityStates).mockRejectedValue(new Error("HA down"));
     await renderFan({ ...FAN_DEFAULTS, fan_entity_id: SWITCH });
     expect(screen.queryByTestId("fan-notice")).not.toBeInTheDocument();
+  });
+});
+
+/** The lockout fan fields at the backend's defaults, as the form holds them
+ * in °F (the page converts the drop with toDisplayDelta). */
+const LOCKOUT_DEFAULTS = {
+  ...FAN_DEFAULTS,
+  fan_lockout_cooling_enabled: false,
+  fan_lockout_cooling_check_min: 10,
+  fan_lockout_cooling_min_drop: 0.3,
+  fan_lockout_cooling_trial_min: 20,
+  fan_lockout_cooling_backoff_min: 60,
+  cooling_lockout_below_f: 36,
+};
+
+describe("FanSettings (#805) — fan cooling during the cooling lockout", () => {
+  it("shows the defaults, all off until ticked", async () => {
+    await renderFan(LOCKOUT_DEFAULTS);
+    expect(field("lockout").checked).toBe(false);
+    expect(field("lockout-check").value).toBe("10");
+    expect(field("lockout-drop").value).toBe("0.3");
+    expect(field("lockout-trial").value).toBe("20");
+    expect(field("lockout-backoff").value).toBe("60");
+    for (const suffix of ["lockout-check", "lockout-drop", "lockout-trial", "lockout-backoff"]) {
+      expect(field(suffix)).toBeDisabled();
+    }
+    expect(screen.getByText("Rooms must drop at least (°F)")).toBeInTheDocument();
+    expect(screen.queryByTestId("fan-lockout-no-lockout")).not.toBeInTheDocument();
+  });
+
+  it("stores what is typed, the drop unconverted, once ticked", async () => {
+    await renderFan(LOCKOUT_DEFAULTS, { unit: "C" });
+    fireEvent.click(field("lockout"));
+    expect(latest.fan_lockout_cooling_enabled).toBe(true);
+    fireEvent.change(field("lockout-check"), { target: { value: "8" } });
+    fireEvent.change(field("lockout-drop"), { target: { value: "0.5" } });
+    fireEvent.change(field("lockout-trial"), { target: { value: "25" } });
+    fireEvent.change(field("lockout-backoff"), { target: { value: "30" } });
+    expect(latest.fan_lockout_cooling_check_min).toBe(8);
+    expect(latest.fan_lockout_cooling_min_drop).toBe(0.5);
+    expect(latest.fan_lockout_cooling_trial_min).toBe(25);
+    expect(latest.fan_lockout_cooling_backoff_min).toBe(30);
+    expect(screen.getByText("Rooms must drop at least (°C)")).toBeInTheDocument();
+    fireEvent.change(field("lockout-drop"), { target: { value: "" } });
+    expect(field("lockout-drop").value).toBe("");
+    expect(latest.fan_lockout_cooling_min_drop).toBeNaN();
+  });
+
+  it.each([
+    ["F", "0.5°F"],
+    ["C", "0.28°C"],
+  ] as const)("names the warming limit in the display unit (%s)", async (unit, rise) => {
+    await renderFan(LOCKOUT_DEFAULTS, { unit });
+    expect(
+      screen.getByText((_, el) =>
+        Boolean(
+          el?.classList.contains("more-hint-body") &&
+          el.textContent?.includes(`warms ${rise} above the lowest it read`) &&
+          el.textContent.includes("with no limit")
+        )
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("shows the default drop in the display unit when an older backend sends none", async () => {
+    await renderFan(FAN_DEFAULTS, { unit: "C" });
+    expect(field("lockout-drop").value).toBe("0.17");
+    expect(field("lockout-check").value).toBe("10");
+    expect(field("lockout-trial").value).toBe("20");
+    expect(field("lockout-backoff").value).toBe("60");
+  });
+
+  it("warns when the cooling lockout itself is off", async () => {
+    await renderFan({ ...LOCKOUT_DEFAULTS, cooling_lockout_below_f: null });
+    expect(screen.queryByTestId("fan-lockout-no-lockout")).not.toBeInTheDocument();
+    fireEvent.click(field("lockout"));
+    expect(screen.getByTestId("fan-lockout-no-lockout")).toHaveTextContent(
+      "The cooling lockout is off for this thermostat, so it never stops the AC and the fan never runs in its place. Set it under Equipment protection."
+    );
+  });
+
+  it("links to the cooling lockout setting when it is told where it is", async () => {
+    await renderFan(LOCKOUT_DEFAULTS, { lockoutSectionId: "thermo-x-protection" });
+    expect(screen.getByRole("link", { name: "Cooling lockout setting" })).toHaveAttribute(
+      "href",
+      "#thermo-x-protection"
+    );
   });
 });

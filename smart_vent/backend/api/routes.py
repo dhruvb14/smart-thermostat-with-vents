@@ -385,10 +385,28 @@ _FAN_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "fan_circulation_min": (0, 60),
     "fan_circulation_idle_min": (10, 720),
 }
+# Fan cooling while the outdoor cooling lockout blocks cooling (Issue #805):
+# whole minutes, same rules as the fan fields above.
+_FAN_LOCKOUT_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "fan_lockout_cooling_check_min": (5, 60),
+    "fan_lockout_cooling_trial_min": (5, 120),
+    "fan_lockout_cooling_backoff_min": (0, 720),
+}
+_FAN_INT_BOUNDS.update(_FAN_LOCKOUT_INT_BOUNDS)
 _FAN_QUIET_FIELDS = ("fan_circulation_quiet_start", "fan_circulation_quiet_end")
 _FAN_FIELDS = frozenset(
-    {*_FAN_INT_BOUNDS, *_FAN_QUIET_FIELDS, "fan_circulation_in_vacation", "fan_on_mode"}
+    {
+        *_FAN_INT_BOUNDS,
+        *_FAN_QUIET_FIELDS,
+        "fan_circulation_in_vacation",
+        "fan_on_mode",
+        "fan_lockout_cooling_enabled",
+    }
 )
+# fan_lockout_cooling_min_drop is a temperature DELTA (registered in
+# TEMPERATURE_FIELDS): the display value goes through _delta_to_f, then is
+# bounded in °F.
+FAN_LOCKOUT_MIN_DROP_BOUNDS_F = (0.1, 5.0)
 # null is a real value for these: no humidity limit, no quiet hours, auto-detect.
 _FAN_NULLABLE = frozenset({"fan_purge_max_humidity", *_FAN_QUIET_FIELDS, "fan_on_mode"})
 FAN_ON_MODE_MAX_LEN = 64
@@ -411,9 +429,9 @@ def _validate_fan_field(field: str, val: object) -> tuple[web.Response | None, o
         if field in _FAN_NULLABLE:
             return None, None
         return error(f"{field} cannot be null"), None
-    if field == "fan_circulation_in_vacation":
+    if field in ("fan_circulation_in_vacation", "fan_lockout_cooling_enabled"):
         if not isinstance(val, bool):
-            return error("fan_circulation_in_vacation must be true or false"), None
+            return error(f"{field} must be true or false"), None
         return None, val
     if field in _FAN_QUIET_FIELDS:
         if not _valid_hhmm(val):
@@ -502,6 +520,23 @@ def _validate_fan_humidity_entity(
         )
         return error(f"{entity_id} is not a humidity sensor ({measures})"), None
     return None, entity_id
+
+
+def _validate_fan_lockout_min_drop(val: object, unit: str) -> tuple[web.Response | None, float]:
+    """Validate ``fan_lockout_cooling_min_drop`` (Issue #805), a delta in the
+    display unit; returns ``(error, value in °F)``."""
+    lo, hi = FAN_LOCKOUT_MIN_DROP_BOUNDS_F
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or val != val:
+        return error("fan_lockout_cooling_min_drop must be a number"), 0.0
+    val_f = _delta_to_f(val, unit)
+    if not lo <= val_f <= hi:
+        # Two decimals: _from_f_delta's one would show 0.06 °C as 0.1.
+        scale = 1.0 if unit == "F" else 5 / 9
+        return error(
+            f"fan_lockout_cooling_min_drop must be between {round(lo * scale, 2):g} "
+            f"and {round(hi * scale, 2):g}°{unit}"
+        ), 0.0
+    return None, val_f
 
 
 def _fan_quiet_hours_error(tc: ThermostatConfig) -> web.Response | None:
@@ -621,6 +656,9 @@ TEMPERATURE_FIELDS: dict[str, str] = {
     "deadband": "delta",
     "overshoot_delta": "delta",
     "cooling_lockout_below_f": "absolute_nullable",
+    # Fan cooling during the cooling lockout (Issue #805): the drop the rooms
+    # must show by the end of the trial.
+    "fan_lockout_cooling_min_drop": "delta",
     # Room
     "system_wide_temp": "absolute_nullable",
     "temp_offset": "delta",
@@ -1913,6 +1951,11 @@ async def create_thermostat(request: web.Request) -> web.Response:
         "fan_on_mode",
         "fan_entity_id",
         "fan_humidity_entity_id",
+        "fan_lockout_cooling_enabled",
+        "fan_lockout_cooling_check_min",
+        "fan_lockout_cooling_min_drop",
+        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_backoff_min",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2020,6 +2063,12 @@ async def create_thermostat(request: web.Request) -> web.Response:
                 if err is not None:
                     return err
                 tc.fan_humidity_entity_id = sensor_id
+            elif field == "fan_lockout_cooling_min_drop":
+                # Fan cooling during the lockout (Issue #805): a delta.
+                err, drop_f = _validate_fan_lockout_min_drop(body[field], unit)
+                if err is not None:
+                    return err
+                tc.fan_lockout_cooling_min_drop = drop_f
             elif field in _FAN_FIELDS:
                 # Fan purge after cycles + idle circulation (Issue #779).
                 err, fan_val = _validate_fan_field(field, body[field])
@@ -2124,6 +2173,11 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
         "fan_on_mode",
         "fan_entity_id",
         "fan_humidity_entity_id",
+        "fan_lockout_cooling_enabled",
+        "fan_lockout_cooling_check_min",
+        "fan_lockout_cooling_min_drop",
+        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_backoff_min",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2225,6 +2279,12 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
                 if err is not None:
                     return err
                 tc.fan_humidity_entity_id = sensor_id
+            elif field == "fan_lockout_cooling_min_drop":
+                # Fan cooling during the lockout (Issue #805): a delta.
+                err, drop_f = _validate_fan_lockout_min_drop(body[field], unit)
+                if err is not None:
+                    return err
+                tc.fan_lockout_cooling_min_drop = drop_f
             elif field in _FAN_FIELDS:
                 # Fan purge after cycles + idle circulation (Issue #779).
                 err, fan_val = _validate_fan_field(field, body[field])

@@ -417,6 +417,12 @@ function ThermostatCard({
     eco_heating_full_drift_temp: toDisplay(cfg.eco_heating_full_drift_temp),
     eco_heating_max_drift: toDisplayDelta(cfg.eco_heating_max_drift),
     eco_hysteresis_band: toDisplayDelta(cfg.eco_hysteresis_band),
+    // Fan cooling during the cooling lockout (Issue #805): a delta. Absent
+    // only from an older backend, which then keeps it absent.
+    fan_lockout_cooling_min_drop:
+      cfg.fan_lockout_cooling_min_drop != null
+        ? toDisplayDelta(cfg.fan_lockout_cooling_min_drop)
+        : cfg.fan_lockout_cooling_min_drop,
   });
   // Re-derive the form when the derived CONTENT changes: the unit context
   // resolving (App fetches /api/settings async on mount — if /api/thermostats
@@ -1332,11 +1338,18 @@ function ThermostatCard({
           </>
         )}
 
-        {/* Fan after cycles and idle air circulation (Issue #779). Not a
-            temperature anywhere, so the values are sent exactly as typed. */}
+        {/* Fan after cycles, idle air circulation (Issue #779) and fan cooling
+            during the cooling lockout (#805). The one temperature, the
+            lockout run's minimum drop, is a delta held in display units like
+            every other form temperature; all values are sent as typed. */}
         {section(
           "fan",
-          <FanSettings entityId={config.thermostat_entity_id} form={form} setForm={setForm} />
+          <FanSettings
+            entityId={config.thermostat_entity_id}
+            form={form}
+            setForm={setForm}
+            lockoutSectionId={sectionDomId(config.thermostat_entity_id, "protection")}
+          />
         )}
 
         {section(

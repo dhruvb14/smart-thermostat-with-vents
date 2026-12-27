@@ -56,7 +56,7 @@ They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (40
 
 ## Fan
 
-The **Fan** section runs the HVAC fan, through the thermostat or a switch you pick, after a cycle (a *purge*) and when the air has sat still for a while (*circulation*). Both are off until you set minutes. [Fan purge and air circulation](./fan-circulation.md) has the full rules, including how rooms are kept from overheating or overcooling.
+The **Fan** section runs the HVAC fan, through the thermostat or a switch you pick, after a cycle (a *purge*), when the air has sat still for a while (*circulation*), and in place of a cooling cycle the outdoor cooling lockout refused (*fan cooling*, #805). All three are off until you turn them on. [Fan purge and air circulation](./fan-circulation.md) has the full rules, including how rooms are kept from overheating or overcooling.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
@@ -70,8 +70,13 @@ The **Fan** section runs the HVAC fan, through the thermostat or a switch you pi
 | **Also circulate during vacation** | off | on / off | Circulation is otherwise off during vacation. |
 | **Mode that runs the fan** (`fan_on_mode`) | Auto-detect (`on`) | a mode the thermostat reports | The fan mode used for a run; the list comes from the thermostat. |
 | **Or a switch that runs the fan** (`fan_entity_id`) | none | a `switch.*`, `fan.*` or `input_boolean.*` entity | For a thermostat Home Assistant cannot run the fan on, or a blower run by something else: a run turns this on, then off, and the fan mode does not apply. |
+| **Cool with the fan while the cold keeps the AC locked out** (`fan_lockout_cooling_enabled`) | off | on / off | When the cooling lockout refuses a cooling cycle, run the fan instead and check that the rooms cool. Needs the cooling lockout set under Equipment protection. |
+| **Give it this long to start cooling (min)** (`fan_lockout_cooling_trial_min`) | 20 | 5–120, whole minutes | The trial: the rooms must have dropped by the amount below by then, or the run ends. |
+| **Rooms must drop at least** (`fan_lockout_cooling_min_drop`) | 0.3 °F | 0.1–5 °F | The drop the trial needs. A temperature difference (delta). |
+| **After that, stop once they have not dropped for (min)** (`fan_lockout_cooling_check_min`) | 10 | 5–60, whole minutes | After the trial the run has no limit; it ends once no calling room has reached a new low (0.1 °F below its last) for this long. |
+| **If it did not cool, wait (min)** (`fan_lockout_cooling_backoff_min`) | 60 | 0–720, whole minutes | No new run for this long after a failed trial or a room warming. Never delays the AC. |
 
-None is a temperature. They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above; the two entities must exist in Home Assistant and be of the right kind when they change). MQTT exposes only the three durations; the rest are install-time preferences.
+Only **Rooms must have dropped by** is a temperature: like every other temperature field it is typed in the display unit and converted once by the API (`_delta_to_f`). They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above; the two entities must exist in Home Assistant and be of the right kind when they change). MQTT exposes only the three purge/circulation durations; the rest, the fan cooling settings included, are install-time preferences.
 
 ## How these interact with a cycle
 

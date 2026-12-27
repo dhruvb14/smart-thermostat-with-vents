@@ -152,6 +152,24 @@ export interface ThermostatConfig {
   fan_on_mode?: string | null;
   fan_entity_id?: string | null;
   fan_humidity_entity_id?: string | null;
+  // Fan cooling while the outdoor cooling lockout blocks a cooling cycle
+  // (Issue #805). Off by default. Optional so configs from older backends
+  // still type.
+  // fan_lockout_cooling_enabled: run the blower alone when the lockout
+  //   refuses a cooling cycle that rooms are calling for.
+  // fan_lockout_cooling_trial_min: the trial; the rooms must have dropped by
+  //   fan_lockout_cooling_min_drop by then, or the run ends.
+  // fan_lockout_cooling_check_min: after the trial (no limit), the run ends
+  //   once no calling room has reached a new low for this long.
+  // fan_lockout_cooling_min_drop: A temperature DELTA: °F from the API, display units in the form,
+  //   sent as typed (the backend's _delta_to_f converts).
+  // fan_lockout_cooling_backoff_min: the wait after a run that did not cool
+  //   or ended because a room warmed; fan runs only, never the AC.
+  fan_lockout_cooling_enabled?: boolean;
+  fan_lockout_cooling_check_min?: number;
+  fan_lockout_cooling_min_drop?: number;
+  fan_lockout_cooling_trial_min?: number;
+  fan_lockout_cooling_backoff_min?: number;
   // Short-cycle protection. 0 = disabled for either guard.
   // min_cycle_runtime_min: hold a cycle open at least this long before completing.
   // min_cycle_offtime_min: wait at least this long after a cycle ends before starting a new one.
@@ -237,8 +255,9 @@ export interface ZoneStatus {
 }
 
 export interface FanRun {
-  kind: "purge" | "circulation";
-  // Cycle direction a purge follows; null for circulation.
+  kind: "purge" | "circulation" | "lockout_cooling";
+  // Cycle direction a purge follows ("cooling" for lockout_cooling); null
+  // for circulation.
   direction: "heating" | "cooling" | null;
   started_at: string; // ISO-8601 UTC
   planned_end_at: string; // ISO-8601 UTC

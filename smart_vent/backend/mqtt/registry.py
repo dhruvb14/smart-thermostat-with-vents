@@ -527,6 +527,14 @@ THERMOSTAT_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         "fan_circulation_quiet_end",
         "fan_circulation_in_vacation",
         "fan_on_mode",
+        # Fan cooling during the cooling lockout (#805): a safety-adjacent
+        # fallback for the outdoor compressor lockout, tuned once per house.
+        # Kept off MQTT with the rest of the equipment-protection cluster.
+        "fan_lockout_cooling_enabled",
+        "fan_lockout_cooling_check_min",
+        "fan_lockout_cooling_min_drop",
+        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_backoff_min",
         # Identity / display label.
         "thermostat_entity_id",
         "name",

@@ -9,9 +9,17 @@ in its "on" mode for a set number of minutes:
   blower moving so the heat or cold left in the furnace, coil and ducts lands
   in the house;
 * **circulation** — once the fan has been idle for ``fan_circulation_idle_min``,
-  run it for ``fan_circulation_min`` to mix the air between rooms.
+  run it for ``fan_circulation_min`` to mix the air between rooms;
+* **lockout cooling** (Issue #805) — when the outdoor cooling lockout
+  (``cooling_lockout_below_f``) refuses a cooling cycle that rooms are calling
+  for, run the blower alone, like a cycle. After ``fan_lockout_cooling_trial_min``
+  the rooms that called must have dropped by ``fan_lockout_cooling_min_drop``,
+  or the run ends and the thermostat backs off for
+  ``fan_lockout_cooling_backoff_min``. A run that is cooling carries on past
+  the trial until the rooms reach target or level out: no new low (by
+  LOCKOUT_NEW_LOW_F) in any calling room for ``fan_lockout_cooling_check_min``.
 
-Both are off by default. With every fan setting at its default and no run
+All three are off by default. With every fan setting at its default and no run
 open, ``step`` returns after one config read and the engine behaves exactly
 as before the feature existed.
 
@@ -19,8 +27,8 @@ Comfort protection: a fan run moves unconditioned (or residual) air into
 every open room, which can push a room past its target or out of its comfort
 band — and a room pushed past its band edge on the far side starts an
 opposite cycle. Each tick the controller works out the direction the run
-pushes every room (the cycle direction for a purge, toward the zone's average
-temperature for circulation) and holds a room's vents closed for the rest of
+pushes every room (the cycle direction for a purge, cooler for a lockout
+cooling run, toward the zone's average temperature for circulation) and holds a room's vents closed for the rest of
 the run when the room is at its **soft** limit (its target) and the airflow
 floor allows it; at its **hard** limit (its comfort-band edge, or the safety
 envelope for a room with no trigger) the vents MUST be held, and a run that
@@ -37,6 +45,7 @@ costing energy and humidity.
 from __future__ import annotations
 
 import logging
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import TYPE_CHECKING
@@ -55,6 +64,27 @@ log = logging.getLogger(__name__)
 
 PURGE = "purge"
 CIRCULATION = "circulation"
+LOCKOUT = "lockout_cooling"
+
+# Lockout cooling (Issue #805): how far back the room-temperature history
+# reaches, and the window the "trend before the run" is measured over. The
+# trend uses the oldest sample at least LOCKOUT_TREND_MIN_SEC old and no more
+# than LOCKOUT_TREND_MAX_SEC old.
+LOCKOUT_HISTORY_SEC = 20 * 60
+# After the trial a run has leveled out once no calling room above its target
+# has set a new low for fan_lockout_cooling_check_min. A reading counts as a
+# new low only this much (°F) below the room's last counted low: most room
+# sensors report 0.1 °C (0.18 °F) steps and flick one step up and back, which
+# never makes a new low; finer sensors wander by a few hundredths, which this
+# margin ignores.
+LOCKOUT_NEW_LOW_F = 0.1
+# A calling room still above its target that warms this much (°F) above the
+# lowest it read during the run ends the run, at any point, with the backoff.
+# Per room, so one room warming cannot hide behind another one cooling; and
+# above the 0.1-0.2 °F a sensor wobbles, so noise does not trip it.
+LOCKOUT_RISE_F = 0.5
+LOCKOUT_TREND_MIN_SEC = 5 * 60
+LOCKOUT_TREND_MAX_SEC = 15 * 60
 
 # Cycle end reasons a purge may follow: the HVAC ran and stopped the normal
 # way. A timeout (something is wrong — do not extend runtime), the
@@ -118,6 +148,48 @@ class FinishedCycle:
 
 
 @dataclass
+class LockoutDemand:
+    """A tick on which the outdoor cooling lockout refused a cooling cycle
+    (Issue #805): the outdoor reading and the rooms that called for cooling."""
+
+    outside_temp: float
+    threshold: float
+    # Room id → (room, effective °F, target °F) for every room voting "cool".
+    rooms: dict[str, tuple[Room, float, float]]
+
+
+@dataclass
+class _CallingRoom:
+    """One room a lockout cooling run is for, with what it looked like at start."""
+
+    room: Room
+    target: float
+    start_temp: float
+    # °F per minute over the minutes before the run; None = no history.
+    pre_rate: float | None
+    # The lowest reading during the run (°F); starts at start_temp.
+    lowest: float = 0.0
+    # The last counted new low (at least LOCKOUT_NEW_LOW_F below the one
+    # before) and when it was read; None = the run's start.
+    low_mark: float = 0.0
+    low_at: datetime | None = None
+
+    def __post_init__(self) -> None:
+        self.lowest = self.start_temp
+        self.low_mark = self.start_temp
+
+
+@dataclass
+class _LockoutTrial:
+    """In-memory state of the open lockout cooling run (Issue #805)."""
+
+    rooms: dict[str, _CallingRoom]
+    outside_temp: float
+    threshold: float
+    passed: bool = False
+
+
+@dataclass
 class _RoomView:
     """One room as the comfort-protection pass sees it."""
 
@@ -136,7 +208,25 @@ class _RoomView:
 
 def fan_configured(tc: ThermostatConfig) -> bool:
     """Whether any fan feature is switched on for this thermostat."""
-    return tc.fan_purge_heat_min > 0 or tc.fan_purge_cool_min > 0 or tc.fan_circulation_min > 0
+    return (
+        tc.fan_purge_heat_min > 0
+        or tc.fan_purge_cool_min > 0
+        or tc.fan_circulation_min > 0
+        or tc.fan_lockout_cooling_enabled
+    )
+
+
+def _label(kind: str) -> str:
+    """A run kind as event-log prose: ``lockout_cooling`` reads "cooling"."""
+    return "cooling" if kind == LOCKOUT else kind
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _rate(value: float | None) -> str:
+    return "unknown" if value is None else f"{value:+.3f}°F/min"
 
 
 def fan_modes(state: dict | None) -> list[str]:
@@ -311,6 +401,17 @@ class FanController:
         # Holds decided by the last comfort-protection pass and not yet
         # applied: vent id → (room id, room name, why).
         self._pending_holds: dict[str, tuple[str, str, str]] = {}
+        # Lockout cooling (Issue #805). The lockout the last engine tick hit,
+        # consumed by the next step; the open run's trial; when a failed trial
+        # lets the next run start; the last skip reason announced in this
+        # lockout episode; and the recent room temperatures the "trend before
+        # the run" comes from. All in memory: a restart ends an open lockout
+        # run and forgets the backoff.
+        self._lockout: LockoutDemand | None = None
+        self._trial: _LockoutTrial | None = None
+        self._backoff_until: datetime | None = None
+        self._lockout_announced: str | None = None
+        self._temp_history: deque[tuple[datetime, dict[str, float]]] = deque()
 
     # ------------------------------------------------------------------
     # Small accessors
@@ -430,6 +531,12 @@ class FanController:
         )
         self._cycle_hvac_ran = False
 
+    def note_lockout(self, demand: LockoutDemand) -> None:
+        """Called by the engine when the outdoor cooling lockout refuses a
+        cooling cycle (Issue #805). The next ``step`` may start a lockout
+        cooling run for ``demand.rooms``."""
+        self._lockout = demand
+
     async def on_cycle_start(self, conn: aiosqlite.Connection) -> None:
         """A fresh cycle is about to start: end any run first, so the cycle's
         own vent logic starts from the normal all-open idle state."""
@@ -480,9 +587,16 @@ class FanController:
         now = datetime.now(UTC)
         self.observe(now)
         finished, self._finished = self._finished, None
+        lockout, self._lockout = self._lockout, None
         if self._pending_restore is not None:
             await self._retry_restore()
         tc = await db.get_thermostat_config(conn, self._tid)
+        if tc.fan_lockout_cooling_enabled:
+            await self._record_temps(conn, now)
+        else:
+            self._temp_history.clear()
+        if lockout is None:
+            self._lockout_announced = None
         if self._run is not None:
             await self._supervise(conn, tc, now)
             return
@@ -493,6 +607,8 @@ class FanController:
         self._on_mode_hint = resolve_on_mode(tc, state) or "on"
         self._switch_hint = tc.fan_entity_id
         if finished is not None and await self._maybe_start_purge(conn, tc, state, finished, now):
+            return
+        if lockout is not None and await self._maybe_start_lockout(conn, tc, state, lockout, now):
             return
         await self._maybe_start_circulation(conn, tc, state, now)
 
@@ -618,6 +734,273 @@ class FanController:
             return f"indoor humidity {humidity:.0f}% is at or above the {limit}% limit"
         return None
 
+    # ------------------------------------------------------------------
+    # Lockout cooling (Issue #805)
+    # ------------------------------------------------------------------
+
+    async def _record_temps(self, conn: aiosqlite.Connection, now: datetime) -> None:
+        """Keep the last LOCKOUT_HISTORY_SEC of effective room temperatures."""
+        temps: dict[str, float] = {}
+        for room in await db.get_rooms_for_thermostat(conn, self._tid):
+            avg = self._engine._get_avg_temp(room)
+            if avg is not None:
+                temps[room.id] = avg + room.temp_offset
+        self._temp_history.append((now, temps))
+        horizon = now - timedelta(seconds=LOCKOUT_HISTORY_SEC)
+        while self._temp_history and self._temp_history[0][0] < horizon:
+            self._temp_history.popleft()
+
+    def _pre_rate(self, room_id: str, temp_now: float, now: datetime) -> float | None:
+        """°F per minute over the minutes before *now*; None without history."""
+        for at, temps in self._temp_history:
+            age = (now - at).total_seconds()
+            if age > LOCKOUT_TREND_MAX_SEC:
+                continue
+            if age < LOCKOUT_TREND_MIN_SEC:
+                return None
+            if room_id in temps:
+                return (temp_now - temps[room_id]) / (age / 60)
+        return None
+
+    def _lockout_gate(
+        self, tc: ThermostatConfig, state: dict | None, demand: LockoutDemand, now: datetime
+    ) -> str | None:
+        """Why a lockout cooling run may not start now, or None."""
+        gate = self._start_gate(tc, state)
+        if gate is not None:
+            return gate
+        if not demand.rooms:
+            return "no room with a reading is calling for cooling"
+        warmest = max(temp for _room, temp, _target in demand.rooms.values())
+        if demand.outside_temp >= warmest:
+            # Lockout thresholds sit far below room temperatures, so this is
+            # a sanity guard: a fan cannot help if it is not colder outside.
+            return "it is not colder outside than the rooms calling for cooling"
+        if self._backoff_until is not None and now < self._backoff_until:
+            left = int((self._backoff_until - now).total_seconds() // 60) + 1
+            return f"backing off for {left} more min after a run that did not cool"
+        return None
+
+    async def _maybe_start_lockout(
+        self,
+        conn: aiosqlite.Connection,
+        tc: ThermostatConfig,
+        state: dict | None,
+        demand: LockoutDemand,
+        now: datetime,
+    ) -> bool:
+        if not tc.fan_lockout_cooling_enabled:
+            return False
+        gate = self._lockout_gate(tc, state, demand, now)
+        if gate is None:
+            gate = await self._plan_holds(conn, tc, LOCKOUT, "cooling")
+        if gate is not None:
+            if gate not in _SILENT_GATES and gate != self._lockout_announced:
+                await self._log(
+                    "info",
+                    f"Fan cooling skipped on {self._tid} while cooling is locked out — {gate}",
+                    {"kind": LOCKOUT, "reason": gate},
+                )
+            self._lockout_announced = gate
+            return False
+        rooms = {
+            room_id: _CallingRoom(
+                room=room,
+                target=target,
+                start_temp=temp,
+                pre_rate=self._pre_rate(room_id, temp, now),
+            )
+            for room_id, (room, temp, target) in demand.rooms.items()
+        }
+        self._trial = _LockoutTrial(
+            rooms=rooms, outside_temp=demand.outside_temp, threshold=demand.threshold
+        )
+        listed = "; ".join(
+            f"{c.room.name} {c.start_temp:.1f}°F (target {c.target:.1f}°F, "
+            f"trend {_rate(c.pre_rate)})"
+            for c in rooms.values()
+        )
+        note = (
+            f"outdoor {demand.outside_temp:.1f}°F is below the {demand.threshold:.1f}°F "
+            f"cooling lockout; {listed}"
+        )
+        await self._start(
+            conn,
+            tc,
+            state,
+            LOCKOUT,
+            tc.fan_lockout_cooling_trial_min,
+            now,
+            "cooling",
+            None,
+            note=note,
+            extra=self._trial_details(now),
+        )
+        if self._run is None:
+            self._trial = None
+            return False
+        self._lockout_announced = None
+        return True
+
+    def _room_now(self, calling: _CallingRoom) -> float | None:
+        avg = self._engine._get_avg_temp(calling.room)
+        return None if avg is None else avg + calling.room.temp_offset
+
+    def _trial_details(self, now: datetime) -> dict:
+        """The lockout run's rooms as event-log details: temperatures, drops
+        and rates (°F, °F per minute)."""
+        trial = self._trial
+        if trial is None:
+            return {}
+        run = self._run
+        elapsed = (now - run.started_at).total_seconds() / 60 if run else 0.0
+        rooms = []
+        for room_id, c in trial.rooms.items():
+            temp = self._room_now(c) if run else c.start_temp
+            rate = (temp - c.start_temp) / elapsed if temp is not None and elapsed > 0 else None
+            rooms.append(
+                {
+                    "room_id": room_id,
+                    "room_name": c.room.name,
+                    "target": c.target,
+                    "start_temp": round(c.start_temp, 2),
+                    "temp": None if temp is None else round(temp, 2),
+                    "rate_before_per_min": None if c.pre_rate is None else round(c.pre_rate, 4),
+                    "rate_per_min": None if rate is None else round(rate, 4),
+                }
+            )
+        return {
+            "outside_temp": trial.outside_temp,
+            "cooling_lockout_below_f": trial.threshold,
+            "minutes_run": round(elapsed, 1),
+            "rooms": rooms,
+        }
+
+    async def _judge_trial(
+        self, tc: ThermostatConfig, run: FanRun, trial: _LockoutTrial, now: datetime
+    ) -> str | None:
+        """At the end of the trial: None if the run goes on, else why it ends.
+
+        The calling rooms, averaged, must have dropped by at least
+        ``fan_lockout_cooling_min_drop`` since the run started. The trend from
+        before the run is logged for comparison but does not decide.
+        """
+        elapsed = (now - run.started_at).total_seconds() / 60
+        drops: list[float] = []
+        rates: list[float] = []
+        before: list[float] = []
+        for c in trial.rooms.values():
+            temp = self._room_now(c)
+            if temp is None:
+                continue
+            drops.append(c.start_temp - temp)
+            rates.append((temp - c.start_temp) / elapsed)
+            if c.pre_rate is not None:
+                before.append(c.pre_rate)
+        drop, rate, rate_before = _mean(drops), _mean(rates), _mean(before)
+        if drop is None or round(drop, 2) < tc.fan_lockout_cooling_min_drop:
+            self._backoff_until = now + timedelta(minutes=tc.fan_lockout_cooling_backoff_min)
+            if drop is None:
+                return "not cooling: no room it was cooling has a reading"
+            return (
+                f"not cooling: the rooms dropped {drop:.2f}°F in {elapsed:.0f} min, less "
+                f"than {tc.fan_lockout_cooling_min_drop:.2f}°F"
+            )
+        trial.passed = True
+        run.planned_end_at = now + timedelta(minutes=tc.fan_lockout_cooling_check_min)
+        await self._log(
+            "info",
+            f"Fan cooling on {self._tid} is working — the rooms dropped {drop:.2f}°F in "
+            f"{elapsed:.0f} min ({_rate(rate)} with the fan on, {_rate(rate_before)} "
+            f"before); running on until they reach target or have not dropped for "
+            f"{tc.fan_lockout_cooling_check_min} min",
+            {"kind": LOCKOUT, **self._trial_details(now)},
+        )
+        return None
+
+    def _judge_window(
+        self, tc: ThermostatConfig, run: FanRun, trial: _LockoutTrial, now: datetime
+    ) -> str | None:
+        """Every tick after the trial: None to go on, else why the run ends.
+
+        The run has leveled out when no calling room still above its target
+        has set a new low (see LOCKOUT_NEW_LOW_F) for
+        ``fan_lockout_cooling_check_min``: the temperature has stopped moving
+        down. Any one room still setting new lows keeps it going.
+        """
+        minutes = tc.fan_lockout_cooling_check_min
+        lows: list[tuple[datetime, _CallingRoom]] = []
+        for c in trial.rooms.values():
+            temp = self._room_now(c)
+            if temp is None or temp <= c.target:
+                continue
+            lows.append((c.low_at or run.started_at, c))
+        if not lows:
+            return "leveled out: no room still cooling has a reading"
+        latest, room = max(lows, key=lambda x: x[0])
+        if now - latest < timedelta(minutes=minutes):
+            return None
+        return (
+            f"leveled out: no new low for {minutes} min "
+            f"({room.room.name} has held at {room.low_mark:.1f}°F)"
+        )
+
+    def _warming(
+        self, trial: _LockoutTrial, temps: list[float | None], now: datetime
+    ) -> str | None:
+        """Track each room's lowest reading and its counted new lows; name the
+        first room still above its target that has risen LOCKOUT_RISE_F above
+        its lowest."""
+        for t, c in zip(temps, trial.rooms.values(), strict=True):
+            if t is None:
+                continue
+            c.lowest = min(c.lowest, t)
+            if round(c.low_mark - t, 2) >= LOCKOUT_NEW_LOW_F:
+                c.low_mark, c.low_at = t, now
+            if t > c.target and round(t - c.lowest, 2) >= LOCKOUT_RISE_F:
+                return (
+                    f"warming: {c.room.name} rose {t - c.lowest:.2f}°F from its lowest "
+                    f"{c.lowest:.1f}°F"
+                )
+        return None
+
+    async def _lockout_end_reason(
+        self, conn: aiosqlite.Connection, tc: ThermostatConfig, run: FanRun, now: datetime
+    ) -> str | None:
+        trial = self._trial
+        if trial is None:
+            # The trial lives in memory, so a restart cannot judge this run.
+            return "Plenum restarted during the run"
+        # The run stands in for a cycle only while the lockout refuses one.
+        # Lifted with rooms still calling, the engine starts the cycle this
+        # tick (which ends the run first); lifted with none calling, the run
+        # ends here and the rooms wait for the AC like any other time.
+        state, outside = await self._engine._cooling_lockout_state(conn, tc)
+        if state != "locked_out":
+            if outside is None:
+                return "the cooling lockout lifted: no outdoor reading"
+            return f"the cooling lockout lifted: outdoor {outside:.1f}°F"
+        temps = [self._room_now(c) for c in trial.rooms.values()]
+        if all(
+            t is not None and t <= c.target
+            for t, c in zip(temps, trial.rooms.values(), strict=True)
+        ):
+            return "the rooms reached their targets"
+        warming = self._warming(trial, temps, now)
+        if warming is not None:
+            self._backoff_until = now + timedelta(minutes=tc.fan_lockout_cooling_backoff_min)
+            return warming
+        if not trial.passed:
+            run.planned_end_at = run.started_at + timedelta(
+                minutes=tc.fan_lockout_cooling_trial_min
+            )
+            if now < run.planned_end_at:
+                return None
+            return await self._judge_trial(tc, run, trial, now)
+        # Past the trial the end moves: at least one more window from now.
+        run.planned_end_at = now + timedelta(minutes=tc.fan_lockout_cooling_check_min)
+        return self._judge_window(tc, run, trial, now)
+
     def _circulation_gate(self, tc: ThermostatConfig, state: dict | None) -> str | None:
         gate = self._start_gate(tc, state)
         if gate is not None:
@@ -675,6 +1058,7 @@ class FanController:
         cycle_id: str | None,
         idle_min: int | None = None,
         note: str | None = None,
+        extra: dict | None = None,
     ) -> None:
         switch = tc.fan_entity_id
         before: str | None
@@ -712,7 +1096,7 @@ class FanController:
             )
             await self._log(
                 "error",
-                f"Fan {kind} on {self._tid} could not start — Home Assistant {refused}",
+                f"Fan {_label(kind)} on {self._tid} could not start — Home Assistant {refused}",
                 {
                     "kind": kind,
                     "fan_mode": on_mode,
@@ -727,15 +1111,21 @@ class FanController:
         self._announced_gate = None
         self._last_activity_at = now
         held_rooms = await self._apply_pending_holds(conn)
-        what = (
-            f"after the {direction} cycle"
-            if kind == PURGE
-            else f"after the fan sat idle {idle_min} min"
-        )
+        if kind == PURGE:
+            what = f"after the {direction} cycle"
+        elif kind == LOCKOUT:
+            what = "in place of a cooling cycle the outdoor lockout refused"
+        else:
+            what = f"after the fan sat idle {idle_min} min"
         fan = f"{switch} on" if switch else f"fan {on_mode}"
+        length = (
+            f"{minutes} min, longer while the rooms keep cooling"
+            if kind == LOCKOUT
+            else f"{minutes} min"
+        )
         await self._log(
             "info",
-            f"Fan {kind} started on {self._tid} {what} — {fan} for {minutes} min"
+            f"Fan {_label(kind)} started on {self._tid} {what} — {fan} for {length}"
             + (f"; {note}" if note else ""),
             {
                 "kind": kind,
@@ -748,6 +1138,7 @@ class FanController:
                 "held_rooms": held_rooms,
                 **({"fan_entity_id": switch} if switch else {}),
                 **({"note": note} if note else {}),
+                **(extra or {}),
             },
         )
         await self._engine._maybe_broadcast()
@@ -759,6 +1150,8 @@ class FanController:
     def _current_minutes(self, tc: ThermostatConfig, run: FanRun) -> int:
         if run.kind == CIRCULATION:
             return tc.fan_circulation_min
+        if run.kind == LOCKOUT:
+            return tc.fan_lockout_cooling_trial_min if tc.fan_lockout_cooling_enabled else 0
         return tc.fan_purge_heat_min if run.direction == "heating" else tc.fan_purge_cool_min
 
     def _end_reason(
@@ -777,6 +1170,9 @@ class FanController:
         minutes = self._current_minutes(tc, run)
         if minutes <= 0:
             return "turned off in settings"
+        if run.kind == LOCKOUT:
+            # Its timing (trial, then check windows) is _lockout_end_reason's.
+            return self._held_too_long(tc, run, now)
         run.planned_end_at = run.started_at + timedelta(minutes=minutes)
         if now >= run.planned_end_at:
             return "completed"
@@ -840,6 +1236,8 @@ class FanController:
                 await self._end(conn, "not confirmed", restore=True)
                 return
         reason = self._end_reason(tc, run, state, now)
+        if reason is None and run.kind == LOCKOUT:
+            reason = await self._lockout_end_reason(conn, tc, run, now)
         if reason is not None:
             await self._end(conn, reason, restore=True)
             return
@@ -877,7 +1275,7 @@ class FanController:
             else:
                 view.band = _effective_deadband(room, tc.deadband)
             views.append(view)
-        if kind == PURGE:
+        if kind != CIRCULATION:
             push = 1 if direction == "heating" else -1
             for view in views:
                 view.push = push if view.temp is not None else 0
@@ -972,7 +1370,8 @@ class FanController:
         for room_id, (name, why, ids) in by_room.items():
             await self._log(
                 "info",
-                f"Holding vents closed in {name} during the fan {run.kind} — the room is {why}",
+                f"Holding vents closed in {name} during the fan {_label(run.kind)} "
+                f"— the room is {why}",
                 {"room_id": room_id, "entity_ids": ids, "kind": run.kind},
             )
         await self._engine._maybe_broadcast()
@@ -1000,6 +1399,9 @@ class FanController:
         run = self._run
         if run is None:
             return
+        now = datetime.now(UTC)
+        lockout_details = self._trial_details(now) if run.kind == LOCKOUT else {}
+        self._trial = None
         simulated = self._simulated and not self._engine._ha.dev_mode
         if simulated:
             # Developer mode intercepted this run's command and has since been
@@ -1011,7 +1413,6 @@ class FanController:
         self._simulated = False
         self._assume_open = frozenset()
         self._pending_holds = {}
-        now = datetime.now(UTC)
         self._last_activity_at = now
         try:
             await db.close_fan_run(conn, run.id, now, reason)
@@ -1058,15 +1459,24 @@ class FanController:
             )
         else:
             outcome = "no fan mode to restore"
+        summary = ""
+        if lockout_details:
+            summary = "; " + "; ".join(
+                f"{r['room_name']} {r['start_temp']:.1f}→"
+                + ("?" if r["temp"] is None else f"{r['temp']:.1f}")
+                + f"°F ({_rate(r['rate_per_min'])}, before {_rate(r['rate_before_per_min'])})"
+                for r in lockout_details["rooms"]
+            )
         await self._log(
             "info",
-            f"Fan {run.kind} ended on {self._tid} — {reason}; {outcome}",
+            f"Fan {_label(run.kind)} ended on {self._tid} — {reason}; {outcome}{summary}",
             {
                 "kind": run.kind,
                 "reason": reason,
                 "restored_fan_mode": restored,
                 "held_vents": list(run.held_vents),
                 "started_at": run.started_at.isoformat(),
+                **lockout_details,
             },
         )
         await self._engine._maybe_broadcast()

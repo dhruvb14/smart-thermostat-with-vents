@@ -85,6 +85,14 @@ export const TEMPERATURE_FIELDS: TempField[] = [
     ui: true,
     endpoints: ["POST /api/thermostats", "PUT /api/thermostats/{id}"],
   },
+  // Fan cooling during the cooling lockout (Issue #805): the drop the rooms
+  // must show by the end of the trial. Thermostats page, Fan section.
+  {
+    field: "fan_lockout_cooling_min_drop",
+    kind: "delta",
+    ui: true,
+    endpoints: ["POST /api/thermostats", "PUT /api/thermostats/{id}"],
+  },
 
   // ── Room — POST /api/rooms, PUT /api/rooms/{id}
   {

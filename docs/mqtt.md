@@ -132,7 +132,9 @@ each one off, so an automation can switch the cooling purge off for a humid
 summer, say. The rest (`fan_purge_max_humidity`, `fan_humidity_entity_id`,
 `fan_circulation_idle_min`, the quiet hours, `fan_circulation_in_vacation`,
 `fan_on_mode` and `fan_entity_id`) are install-time preferences and stay on
-the Thermostats page.
+the Thermostats page, as do the five fan cooling settings for the cooling
+lockout (`fan_lockout_cooling_*`, #805), which belong with the equipment
+protection they stand in for.
 
 ---
 

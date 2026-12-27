@@ -5,7 +5,9 @@
  * The defaults, bounds and Save-time validation live in `../fan`.
  *
  * Every value here is a whole number, a house-local "HH:MM", a bool or a fan
- * mode name — none is a temperature, so the form sends them exactly as typed.
+ * mode name, except the lockout fan cooling's minimum drop (Issue #805): a
+ * temperature delta the form holds in display units. All are sent exactly as
+ * typed; the backend converts the drop at its write boundary.
  */
 
 import {
@@ -17,12 +19,23 @@ import {
   type SetStateAction,
 } from "react";
 import { getEntityStates, type EntityState, type ThermostatConfig } from "../api";
+import { useUnit } from "../contexts";
 import {
   FAN_CIRCULATION_MAX_MIN,
   FAN_DEFAULT_IDLE_MIN,
   FAN_DEFAULT_MAX_HUMIDITY,
   FAN_IDLE_MAX_MIN,
   FAN_IDLE_MIN_MIN,
+  FAN_LOCKOUT_BACKOFF_MAX_MIN,
+  FAN_LOCKOUT_DEFAULT_BACKOFF_MIN,
+  FAN_LOCKOUT_DEFAULT_MIN_DROP_F,
+  FAN_LOCKOUT_RISE_F,
+  FAN_LOCKOUT_DEFAULT_TRIAL_MIN,
+  FAN_LOCKOUT_DEFAULT_CHECK_MIN,
+  FAN_LOCKOUT_TRIAL_MAX_MIN,
+  FAN_LOCKOUT_TRIAL_MIN_MIN,
+  FAN_LOCKOUT_CHECK_MAX_MIN,
+  FAN_LOCKOUT_CHECK_MIN_MIN,
   FAN_PURGE_MAX_MIN,
   fanFeatureOn,
 } from "../fan";
@@ -49,7 +62,13 @@ const ROW_STYLE: CSSProperties = {
 const SUBHEAD_STYLE: CSSProperties = { fontWeight: 600, marginTop: ".75rem" };
 
 type MinutesField =
-  "fan_purge_heat_min" | "fan_purge_cool_min" | "fan_circulation_min" | "fan_circulation_idle_min";
+  | "fan_purge_heat_min"
+  | "fan_purge_cool_min"
+  | "fan_circulation_min"
+  | "fan_circulation_idle_min"
+  | "fan_lockout_cooling_check_min"
+  | "fan_lockout_cooling_trial_min"
+  | "fan_lockout_cooling_backoff_min";
 
 /** A cleared number input parses to NaN; show it as empty rather than "NaN". */
 const shown = (value: number) => (Number.isNaN(value) ? "" : value);
@@ -100,11 +119,15 @@ export default function FanSettings({
   entityId,
   form,
   setForm,
+  lockoutSectionId,
 }: {
   entityId: string;
   form: ThermostatConfig;
   setForm: Dispatch<SetStateAction<ThermostatConfig>>;
+  /** DOM id of the section that holds the cooling lockout, for a link. */
+  lockoutSectionId?: string;
 }) {
+  const { unitLabel, toDisplayDelta } = useUnit();
   // Read once on mount. The facts fill the fan-mode options and the notice
   // below, never a form value, so a late or failed read cannot overwrite
   // anything typed — there is no form value for it to clobber.
@@ -154,6 +177,10 @@ export default function FanSettings({
   });
 
   const coolingRunOn = (form.fan_purge_cool_min ?? 0) > 0;
+  const lockoutFanOn = form.fan_lockout_cooling_enabled ?? false;
+  // The form holds the drop in display units; an older backend sends none.
+  const lockoutDrop =
+    form.fan_lockout_cooling_min_drop ?? toDisplayDelta(FAN_LOCKOUT_DEFAULT_MIN_DROP_F);
   const circulationOn = (form.fan_circulation_min ?? 0) > 0;
   // undefined only comes from an older backend that has no such column.
   const humidityLimit =
@@ -443,6 +470,117 @@ export default function FanSettings({
         It never runs during quiet hours (house time; overnight windows such as 22:00 to 07:00
         work), while the thermostat is off, or during vacation unless ticked. Rooms the mixing would
         push past their target are held closed the same way.
+      </MoreHint>
+
+      <div className="text-sm" style={SUBHEAD_STYLE}>
+        When it is too cold outside to run the AC
+      </div>
+      <label
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: ".5rem",
+          cursor: "pointer",
+          marginTop: ".5rem",
+        }}
+      >
+        <input
+          id={id("lockout")}
+          type="checkbox"
+          checked={lockoutFanOn}
+          onChange={(e) =>
+            setForm((f) => ({ ...f, fan_lockout_cooling_enabled: e.target.checked }))
+          }
+        />
+        <span>Cool with the fan while the cold keeps the AC locked out</span>
+      </label>
+      {lockoutFanOn && form.cooling_lockout_below_f == null && (
+        <Alert variant="warning" testId="fan-lockout-no-lockout">
+          {
+            "The cooling lockout is off for this thermostat, so it never stops the AC and the fan never runs in its place. Set it under Equipment protection."
+          }
+        </Alert>
+      )}
+      <div style={ROW_STYLE}>
+        <label style={FIELD_STYLE}>
+          <span className="form-hint" style={{ display: "block" }}>
+            Give it this long to start cooling (min)
+          </span>
+          <input
+            id={id("lockout-trial")}
+            className="form-control"
+            type="number"
+            min={FAN_LOCKOUT_TRIAL_MIN_MIN}
+            max={FAN_LOCKOUT_TRIAL_MAX_MIN}
+            step={1}
+            disabled={!lockoutFanOn}
+            {...minutes("fan_lockout_cooling_trial_min", FAN_LOCKOUT_DEFAULT_TRIAL_MIN)}
+          />
+        </label>
+        <label style={FIELD_STYLE}>
+          <span className="form-hint" style={{ display: "block" }}>
+            {`Rooms must drop at least (${unitLabel})`}
+          </span>
+          <input
+            id={id("lockout-drop")}
+            className="form-control"
+            type="number"
+            min={0.1}
+            step={0.1}
+            disabled={!lockoutFanOn}
+            value={shown(lockoutDrop)}
+            onChange={(e) => {
+              const value = parseFloat(e.target.value);
+              setForm((f) => ({ ...f, fan_lockout_cooling_min_drop: value }));
+            }}
+          />
+        </label>
+      </div>
+      <div style={ROW_STYLE}>
+        <label style={FIELD_STYLE}>
+          <span className="form-hint" style={{ display: "block" }}>
+            After that, stop once they have not dropped for (min)
+          </span>
+          <input
+            id={id("lockout-check")}
+            className="form-control"
+            type="number"
+            min={FAN_LOCKOUT_CHECK_MIN_MIN}
+            max={FAN_LOCKOUT_CHECK_MAX_MIN}
+            step={1}
+            disabled={!lockoutFanOn}
+            {...minutes("fan_lockout_cooling_check_min", FAN_LOCKOUT_DEFAULT_CHECK_MIN)}
+          />
+        </label>
+        <label style={FIELD_STYLE}>
+          <span className="form-hint" style={{ display: "block" }}>
+            If it did not cool, wait (min)
+          </span>
+          <input
+            id={id("lockout-backoff")}
+            className="form-control"
+            type="number"
+            min={0}
+            max={FAN_LOCKOUT_BACKOFF_MAX_MIN}
+            step={5}
+            disabled={!lockoutFanOn}
+            {...minutes("fan_lockout_cooling_backoff_min", FAN_LOCKOUT_DEFAULT_BACKOFF_MIN)}
+          />
+        </label>
+      </div>
+      <div className="form-hint">
+        When the cooling lockout refuses to run the AC because it is too cold outside, run the fan
+        on its own instead, like a cooling cycle, to bring the warm rooms down with cooler air from
+        the rest of the house and the ducts.
+      </div>
+      <MoreHint>
+        {`The run gets the first time above to start cooling: by then the rooms that asked for cooling must have dropped by at least the amount shown, or the fan stops and waits before it tries again. A run that is cooling keeps going past that time, with no limit, for as long as any of those rooms keeps reaching a new low; once none has dropped for the second time, they have leveled out and the fan stops. A sensor flicking one step up and back does not count as a drop. It also stops at once when one of those rooms warms ${shown(toDisplayDelta(FAN_LOCKOUT_RISE_F))}${unitLabel} above the lowest it read (and then waits), when the rooms reach their target, or when it is warm enough outside for the AC again, so the AC can start straight away. Rooms already at their target are held closed the same way as above. Quiet hours do not apply: this runs in place of a cooling cycle. Each run's temperatures and rates are in the log.`}
+        {lockoutSectionId && (
+          <>
+            {" "}
+            <a href={`#${lockoutSectionId}`}>Cooling lockout setting</a>
+          </>
+        )}
       </MoreHint>
 
       <div className="text-sm" style={SUBHEAD_STYLE}>

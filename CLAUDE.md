@@ -125,7 +125,7 @@ from_f_delta(value, unit) # _from_f_delta — delta °F → display unit  [CSV e
 
 **Every POST/PUT/PATCH endpoint** that accepts a temperature field must call one of these.
 The authoritative, parity-enforced list of which field uses which is the `TEMPERATURE_FIELDS`
-dict in `routes.py` (19 entries as of this writing — see "Temperature field registry" under
+dict in `routes.py` (20 entries as of this writing — see "Temperature field registry" under
 Testing below); don't hand-maintain a full enumeration here. Fields with kind `absolute` /
 `absolute_nullable` use `_to_f` — e.g. `target_temp`, `min_setpoint`, `max_setpoint`,
 `default_temp`, `cooling_lockout_below_f`, `system_wide_temp`, and the eco-mode outdoor
