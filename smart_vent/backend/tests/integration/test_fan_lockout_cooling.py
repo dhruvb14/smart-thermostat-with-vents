@@ -385,8 +385,8 @@ async def test_a_rejected_fan_command_is_logged_as_fan_cooling(client, fake_ha, 
 
 @pytest.mark.asyncio
 async def test_a_cooling_run_goes_past_the_trial_until_it_levels_out(client, fake_ha, tick) -> None:
-    """While the rooms keep dropping the fan keeps going past 20 minutes; once
-    the rolling 10-minute window shows less than the minimum drop, it ends."""
+    """While the rooms keep setting new lows the fan keeps going past 20
+    minutes; once none has for 10 minutes, it ends without a backoff."""
     await _run_started(client, fake_ha, tick)
     fan = _engine(client).fan
     _age_run(client, 15)
@@ -400,32 +400,26 @@ async def test_a_cooling_run_goes_past_the_trial_until_it_levels_out(client, fak
     assert (
         f"Fan cooling on {THERMO} is working — the rooms dropped 0.60°F in 20 min "
         "(-0.030°F/min with the fan on, unknown before); running on until they reach "
-        "target or drop less than 0.30°F in 10 min"
+        "target or have not dropped for 10 min"
     ) in await _fan_events(client)
     assert fan.run.planned_end_at > datetime.now(UTC) + timedelta(minutes=9)
-    room_a = await _room_a(client)
-    # History shorter than the window (only seconds of samples): goes on.
+    room = next(iter(fan._trial.rooms.values()))
+    assert room.low_mark == 73.4
+    # Nine minutes on with no new low: goes on.
+    room.low_at = datetime.now(UTC) - timedelta(minutes=9)
     await tick()
     assert fan.run is not None
-    # Ten minutes ago 73.4, now 73.0: still dropping 0.4 °F, so past 20 it goes on.
-    fan._temp_history.clear()
-    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.4}))
-    await _set_temp(fake_ha, "Room A", 73.0)
-    await tick()
-    assert fan.run is not None
-    # The last ten minutes only 0.1 °F: leveled out.
-    fan._temp_history.clear()
-    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.0}))
-    await _set_temp(fake_ha, "Room A", 72.9)
+    # Ten: leveled out.
+    room.low_at = datetime.now(UTC) - timedelta(minutes=10)
     await tick()
     assert await _ended(client) == (
-        "leveled out: the rooms dropped 0.10°F in the last 10 min, less than 0.30°F"
+        "leveled out: no new low for 10 min (Room A has held at 73.4°F)"
     )
     assert _fan_mode(fake_ha) == "auto"
     assert fan._backoff_until is None, "a run that cooled does not back off"
     end = (await _fan_events(client))[-1]
     assert end.startswith(f"Fan cooling ended on {THERMO} — leveled out: ")
-    assert "Room A 74.0→72.9°F (" in end
+    assert "Room A 74.0→73.4°F (" in end
     assert fake_ha.get_state("cover.bedroom_vent_0")["state"] == "open"
 
 
@@ -437,9 +431,6 @@ async def test_a_window_with_no_reading_ends_the_run(client, fake_ha, tick) -> N
     await _set_temp(fake_ha, "Room A", 73.5)
     await tick()
     assert fan._trial.passed
-    room_a = await _room_a(client)
-    fan._temp_history.clear()
-    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.5}))
     fake_ha.seed_state("sensor.room_a_temp", "unavailable", {})
     await tick()
     assert await _ended(client) == "leveled out: no room still cooling has a reading"
@@ -626,6 +617,9 @@ def _advance(client, minutes: float = 1) -> None:
     fan._temp_history = type(fan._temp_history)((at - shift, t) for at, t in fan._temp_history)
     if fan._backoff_until is not None:
         fan._backoff_until -= shift
+    for c in fan._trial.rooms.values() if fan._trial else ():
+        if c.low_at is not None:
+            c.low_at -= shift
 
 
 async def _minutes(client, fake_ha, tick, temps: list[float]) -> int | None:
@@ -645,14 +639,45 @@ async def test_scenario_cooling_for_30_min_then_flat_ends_when_it_levels_out(
     client, fake_ha, tick
 ) -> None:
     """Cools 0.05 °F/min for 30 minutes (74 → 72.5, past the 20 minutes),
-    then sits at 72.5: the run ends once the last 10 minutes dropped less than
-    0.3 °F, without a backoff."""
+    then sits at 72.5: the run ends 10 minutes later, at minute 40, without a
+    backoff."""
     await _run_started(client, fake_ha, tick)
     cooling = [round(74.0 - 0.05 * m, 2) for m in range(1, 31)]
-    ended = await _minutes(client, fake_ha, tick, cooling + [72.5] * 15)
-    assert ended is not None and 30 < ended <= 40, ended
-    assert (await _ended(client)).startswith("leveled out: the rooms dropped 0.2")
+    assert await _minutes(client, fake_ha, tick, cooling + [72.5] * 15) == 40
+    assert await _ended(client) == (
+        "leveled out: no new low for 10 min (Room A has held at 72.5°F)"
+    )
     assert _engine(client).fan._backoff_until is None
+
+
+@pytest.mark.asyncio
+async def test_scenario_slow_cooling_keeps_running(client, fake_ha, tick) -> None:
+    """0.2 °F per 10 minutes after the trial (1.2 °F an hour) is still
+    cooling: the run goes on."""
+    await _run_started(client, fake_ha, tick)
+    fast = [round(74.0 - 0.02 * m, 2) for m in range(1, 21)]  # 0.4 °F by 20 min
+    slow = [round(73.6 - 0.02 * m, 2) for m in range(1, 41)]
+    assert await _minutes(client, fake_ha, tick, fast + slow) is None
+
+
+@pytest.mark.asyncio
+async def test_scenario_one_step_flicker_is_not_movement(client, fake_ha, tick) -> None:
+    """A 0.1 °C sensor flicking one step (0.18 °F) up and back never makes a
+    new low, so it does not keep a flat run going."""
+    await _run_started(client, fake_ha, tick)
+    cooling = [round(74.0 - 0.05 * m, 2) for m in range(1, 25)]  # to 72.8 at 24
+    flicker = [72.98, 72.8] * 10
+    assert await _minutes(client, fake_ha, tick, cooling + flicker) == 34
+
+
+@pytest.mark.asyncio
+async def test_scenario_small_wander_is_not_movement(client, fake_ha, tick) -> None:
+    """A finer sensor wandering a few hundredths below its low does not count
+    as a new low (LOCKOUT_NEW_LOW_F is 0.1 °F)."""
+    await _run_started(client, fake_ha, tick)
+    cooling = [round(74.0 - 0.05 * m, 2) for m in range(1, 25)]  # to 72.8 at 24
+    wander = [72.76, 72.82, 72.74, 72.79, 72.75] * 3
+    assert await _minutes(client, fake_ha, tick, cooling + wander) == 34
 
 
 @pytest.mark.asyncio

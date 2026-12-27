@@ -162,11 +162,11 @@ describe("fan cooling during the cooling lockout (#805)", () => {
   it.each([
     [
       { fan_lockout_cooling_check_min: FAN_LOCKOUT_CHECK_MIN_MIN - 1 },
-      "The stretch fan cooling must keep dropping over must be a whole number of minutes from 5 to 60",
+      "The time fan cooling may go without a drop must be a whole number of minutes from 5 to 60",
     ],
     [
       { fan_lockout_cooling_check_min: Number.NaN },
-      "The stretch fan cooling must keep dropping over must be a whole number of minutes from 5 to 60",
+      "The time fan cooling may go without a drop must be a whole number of minutes from 5 to 60",
     ],
     [
       { fan_lockout_cooling_trial_min: FAN_LOCKOUT_TRIAL_MIN_MIN - 1 },

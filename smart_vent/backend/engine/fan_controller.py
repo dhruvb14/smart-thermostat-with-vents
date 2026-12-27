@@ -16,9 +16,8 @@ in its "on" mode for a set number of minutes:
   the rooms that called must have dropped by ``fan_lockout_cooling_min_drop``,
   or the run ends and the thermostat backs off for
   ``fan_lockout_cooling_backoff_min``. A run that is cooling carries on past
-  the trial until the rooms reach target or level out: every minute it looks
-  back ``fan_lockout_cooling_check_min``, and a drop smaller than the minimum
-  over that rolling window ends it.
+  the trial until the rooms reach target or level out: no new low (by
+  LOCKOUT_NEW_LOW_F) in any calling room for ``fan_lockout_cooling_check_min``.
 
 All three are off by default. With every fan setting at its default and no run
 open, ``step`` returns after one config read and the engine behaves exactly
@@ -68,14 +67,17 @@ CIRCULATION = "circulation"
 LOCKOUT = "lockout_cooling"
 
 # Lockout cooling (Issue #805): how far back the room-temperature history
-# reaches at least (it also covers fan_lockout_cooling_check_min plus a
-# margin), and the window the "trend before the run" is measured over. The
+# reaches, and the window the "trend before the run" is measured over. The
 # trend uses the oldest sample at least LOCKOUT_TREND_MIN_SEC old and no more
 # than LOCKOUT_TREND_MAX_SEC old.
 LOCKOUT_HISTORY_SEC = 20 * 60
-# A rolling-window sample may be this much younger than the window, for tick
-# jitter (a 60 s tick lands a few seconds either side of the minute).
-LOCKOUT_WINDOW_SLACK_SEC = 30
+# After the trial a run has leveled out once no calling room above its target
+# has set a new low for fan_lockout_cooling_check_min. A reading counts as a
+# new low only this much (°F) below the room's last counted low: most room
+# sensors report 0.1 °C (0.18 °F) steps and flick one step up and back, which
+# never makes a new low; finer sensors wander by a few hundredths, which this
+# margin ignores.
+LOCKOUT_NEW_LOW_F = 0.1
 # A calling room still above its target that warms this much (°F) above the
 # lowest it read during the run ends the run, at any point, with the backoff.
 # Per room, so one room warming cannot hide behind another one cooling; and
@@ -167,9 +169,14 @@ class _CallingRoom:
     pre_rate: float | None
     # The lowest reading during the run (°F); starts at start_temp.
     lowest: float = 0.0
+    # The last counted new low (at least LOCKOUT_NEW_LOW_F below the one
+    # before) and when it was read; None = the run's start.
+    low_mark: float = 0.0
+    low_at: datetime | None = None
 
     def __post_init__(self) -> None:
         self.lowest = self.start_temp
+        self.low_mark = self.start_temp
 
 
 @dataclass
@@ -585,7 +592,7 @@ class FanController:
             await self._retry_restore()
         tc = await db.get_thermostat_config(conn, self._tid)
         if tc.fan_lockout_cooling_enabled:
-            await self._record_temps(conn, now, tc.fan_lockout_cooling_check_min)
+            await self._record_temps(conn, now)
         else:
             self._temp_history.clear()
         if lockout is None:
@@ -731,19 +738,15 @@ class FanController:
     # Lockout cooling (Issue #805)
     # ------------------------------------------------------------------
 
-    async def _record_temps(
-        self, conn: aiosqlite.Connection, now: datetime, check_min: int = 0
-    ) -> None:
-        """Keep recent effective room temperatures: LOCKOUT_HISTORY_SEC, or
-        the rolling check window plus two minutes when that is longer."""
+    async def _record_temps(self, conn: aiosqlite.Connection, now: datetime) -> None:
+        """Keep the last LOCKOUT_HISTORY_SEC of effective room temperatures."""
         temps: dict[str, float] = {}
         for room in await db.get_rooms_for_thermostat(conn, self._tid):
             avg = self._engine._get_avg_temp(room)
             if avg is not None:
                 temps[room.id] = avg + room.temp_offset
         self._temp_history.append((now, temps))
-        keep = max(LOCKOUT_HISTORY_SEC, check_min * 60 + 120)
-        horizon = now - timedelta(seconds=keep)
+        horizon = now - timedelta(seconds=LOCKOUT_HISTORY_SEC)
         while self._temp_history and self._temp_history[0][0] < horizon:
             self._temp_history.popleft()
 
@@ -909,62 +912,51 @@ class FanController:
             "info",
             f"Fan cooling on {self._tid} is working — the rooms dropped {drop:.2f}°F in "
             f"{elapsed:.0f} min ({_rate(rate)} with the fan on, {_rate(rate_before)} "
-            f"before); running on until they reach target or drop less than "
-            f"{tc.fan_lockout_cooling_min_drop:.2f}°F in "
+            f"before); running on until they reach target or have not dropped for "
             f"{tc.fan_lockout_cooling_check_min} min",
             {"kind": LOCKOUT, **self._trial_details(now)},
         )
         return None
 
-    def _temps_ago(self, minutes: int, now: datetime) -> dict[str, float] | None:
-        """The newest recorded room temperatures at least *minutes* old (less
-        LOCKOUT_WINDOW_SLACK_SEC); None when the history is not that long."""
-        cutoff = now - timedelta(seconds=minutes * 60 - LOCKOUT_WINDOW_SLACK_SEC)
-        found = None
-        for at, temps in self._temp_history:
-            if at > cutoff:
-                break
-            found = temps
-        return found
-
     def _judge_window(
-        self, tc: ThermostatConfig, trial: _LockoutTrial, now: datetime
+        self, tc: ThermostatConfig, run: FanRun, trial: _LockoutTrial, now: datetime
     ) -> str | None:
         """Every tick after the trial: None to go on, else why the run ends.
 
-        Rolling window: each room still above its target is compared with its
-        temperature ``fan_lockout_cooling_check_min`` ago. The run has leveled
-        out when they, averaged, dropped less than
-        ``fan_lockout_cooling_min_drop`` over that window.
+        The run has leveled out when no calling room still above its target
+        has set a new low (see LOCKOUT_NEW_LOW_F) for
+        ``fan_lockout_cooling_check_min``: the temperature has stopped moving
+        down. Any one room still setting new lows keeps it going.
         """
         minutes = tc.fan_lockout_cooling_check_min
-        then = self._temps_ago(minutes, now)
-        if then is None:
-            return None  # history shorter than the window (changed setting)
-        drops: list[float] = []
-        for room_id, c in trial.rooms.items():
+        lows: list[tuple[datetime, _CallingRoom]] = []
+        for c in trial.rooms.values():
             temp = self._room_now(c)
-            before = then.get(room_id)
-            if temp is None or before is None or temp <= c.target:
+            if temp is None or temp <= c.target:
                 continue
-            drops.append(before - temp)
-        drop = _mean(drops)
-        if drop is None:
+            lows.append((c.low_at or run.started_at, c))
+        if not lows:
             return "leveled out: no room still cooling has a reading"
-        if round(drop, 2) < tc.fan_lockout_cooling_min_drop:
-            return (
-                f"leveled out: the rooms dropped {drop:.2f}°F in the last {minutes} min, "
-                f"less than {tc.fan_lockout_cooling_min_drop:.2f}°F"
-            )
-        return None
+        latest, room = max(lows, key=lambda x: x[0])
+        if now - latest < timedelta(minutes=minutes):
+            return None
+        return (
+            f"leveled out: no new low for {minutes} min "
+            f"({room.room.name} has held at {room.low_mark:.1f}°F)"
+        )
 
-    def _warming(self, trial: _LockoutTrial, temps: list[float | None]) -> str | None:
-        """Track each room's lowest reading; name the first room still above
-        its target that has risen LOCKOUT_RISE_F above it."""
+    def _warming(
+        self, trial: _LockoutTrial, temps: list[float | None], now: datetime
+    ) -> str | None:
+        """Track each room's lowest reading and its counted new lows; name the
+        first room still above its target that has risen LOCKOUT_RISE_F above
+        its lowest."""
         for t, c in zip(temps, trial.rooms.values(), strict=True):
             if t is None:
                 continue
             c.lowest = min(c.lowest, t)
+            if round(c.low_mark - t, 2) >= LOCKOUT_NEW_LOW_F:
+                c.low_mark, c.low_at = t, now
             if t > c.target and round(t - c.lowest, 2) >= LOCKOUT_RISE_F:
                 return (
                     f"warming: {c.room.name} rose {t - c.lowest:.2f}°F from its lowest "
@@ -994,7 +986,7 @@ class FanController:
             for t, c in zip(temps, trial.rooms.values(), strict=True)
         ):
             return "the rooms reached their targets"
-        warming = self._warming(trial, temps)
+        warming = self._warming(trial, temps, now)
         if warming is not None:
             self._backoff_until = now + timedelta(minutes=tc.fan_lockout_cooling_backoff_min)
             return warming
@@ -1007,7 +999,7 @@ class FanController:
             return await self._judge_trial(tc, run, trial, now)
         # Past the trial the end moves: at least one more window from now.
         run.planned_end_at = now + timedelta(minutes=tc.fan_lockout_cooling_check_min)
-        return self._judge_window(tc, trial, now)
+        return self._judge_window(tc, run, trial, now)
 
     def _circulation_gate(self, tc: ThermostatConfig, state: dict | None) -> str | None:
         gate = self._start_gate(tc, state)

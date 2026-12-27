@@ -84,7 +84,7 @@ export function fanError(form: Partial<ThermostatConfig>): string {
   }
   const check = form.fan_lockout_cooling_check_min ?? FAN_LOCKOUT_DEFAULT_CHECK_MIN;
   if (!wholeIn(check, FAN_LOCKOUT_CHECK_MIN_MIN, FAN_LOCKOUT_CHECK_MAX_MIN)) {
-    return `The stretch fan cooling must keep dropping over must be a whole number of minutes from ${FAN_LOCKOUT_CHECK_MIN_MIN} to ${FAN_LOCKOUT_CHECK_MAX_MIN}`;
+    return `The time fan cooling may go without a drop must be a whole number of minutes from ${FAN_LOCKOUT_CHECK_MIN_MIN} to ${FAN_LOCKOUT_CHECK_MAX_MIN}`;
   }
   const backoff = form.fan_lockout_cooling_backoff_min ?? FAN_LOCKOUT_DEFAULT_BACKOFF_MIN;
   if (!wholeIn(backoff, 0, FAN_LOCKOUT_BACKOFF_MAX_MIN)) {

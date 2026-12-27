@@ -159,8 +159,8 @@ export interface ThermostatConfig {
   //   refuses a cooling cycle that rooms are calling for.
   // fan_lockout_cooling_trial_min: the trial; the rooms must have dropped by
   //   fan_lockout_cooling_min_drop by then, or the run ends.
-  // fan_lockout_cooling_check_min: after the trial, the rolling window the
-  //   rooms must keep dropping fan_lockout_cooling_min_drop over (no limit).
+  // fan_lockout_cooling_check_min: after the trial (no limit), the run ends
+  //   once no calling room has reached a new low for this long.
   // fan_lockout_cooling_min_drop: A temperature DELTA: °F from the API, display units in the form,
   //   sent as typed (the backend's _delta_to_f converts).
   // fan_lockout_cooling_backoff_min: the wait after a run that did not cool
