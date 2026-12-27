@@ -6,10 +6,10 @@ import {
   FAN_IDLE_MAX_MIN,
   FAN_IDLE_MIN_MIN,
   FAN_LOCKOUT_BACKOFF_MAX_MIN,
-  FAN_LOCKOUT_RUN_MAX_MIN,
-  FAN_LOCKOUT_RUN_MIN_MIN,
   FAN_LOCKOUT_TRIAL_MAX_MIN,
   FAN_LOCKOUT_TRIAL_MIN_MIN,
+  FAN_LOCKOUT_CHECK_MAX_MIN,
+  FAN_LOCKOUT_CHECK_MIN_MIN,
   FAN_PURGE_MAX_MIN,
   fanError,
   fanFeatureOn,
@@ -135,19 +135,25 @@ describe("fan cooling during the cooling lockout (#805)", () => {
     expect(fanFeatureOn({ fan_lockout_cooling_enabled: true })).toBe(true);
   });
 
+  it("accepts a check stretch longer than the trial (no order between them)", () => {
+    expect(fanError({ fan_lockout_cooling_check_min: 30, fan_lockout_cooling_trial_min: 20 })).toBe(
+      ""
+    );
+  });
+
   it("accepts the bounds and the defaults", () => {
     expect(
       fanError({
-        fan_lockout_cooling_trial_min: FAN_LOCKOUT_TRIAL_MIN_MIN,
-        fan_lockout_cooling_max_min: FAN_LOCKOUT_RUN_MAX_MIN,
+        fan_lockout_cooling_check_min: FAN_LOCKOUT_CHECK_MIN_MIN,
+        fan_lockout_cooling_trial_min: FAN_LOCKOUT_TRIAL_MAX_MIN,
         fan_lockout_cooling_backoff_min: FAN_LOCKOUT_BACKOFF_MAX_MIN,
         fan_lockout_cooling_min_drop: 0.17,
       })
     ).toBe("");
     expect(
       fanError({
-        fan_lockout_cooling_trial_min: FAN_LOCKOUT_TRIAL_MAX_MIN,
-        fan_lockout_cooling_max_min: FAN_LOCKOUT_TRIAL_MAX_MIN,
+        fan_lockout_cooling_check_min: FAN_LOCKOUT_CHECK_MAX_MIN,
+        fan_lockout_cooling_trial_min: FAN_LOCKOUT_CHECK_MAX_MIN,
         fan_lockout_cooling_backoff_min: 0,
       })
     ).toBe("");
@@ -155,20 +161,16 @@ describe("fan cooling during the cooling lockout (#805)", () => {
 
   it.each([
     [
+      { fan_lockout_cooling_check_min: FAN_LOCKOUT_CHECK_MIN_MIN - 1 },
+      "The stretch fan cooling must keep dropping over must be a whole number of minutes from 5 to 60",
+    ],
+    [
+      { fan_lockout_cooling_check_min: Number.NaN },
+      "The stretch fan cooling must keep dropping over must be a whole number of minutes from 5 to 60",
+    ],
+    [
       { fan_lockout_cooling_trial_min: FAN_LOCKOUT_TRIAL_MIN_MIN - 1 },
-      "The fan cooling check must come after a whole number of minutes from 5 to 60",
-    ],
-    [
-      { fan_lockout_cooling_trial_min: Number.NaN },
-      "The fan cooling check must come after a whole number of minutes from 5 to 60",
-    ],
-    [
-      { fan_lockout_cooling_max_min: FAN_LOCKOUT_RUN_MIN_MIN - 1 },
-      "Fan cooling must run at most a whole number of minutes from 5 to 120",
-    ],
-    [
-      { fan_lockout_cooling_trial_min: 30, fan_lockout_cooling_max_min: 20 },
-      "The fan cooling check cannot come after the run's maximum length",
+      "The time fan cooling gets to start cooling must be a whole number of minutes from 5 to 120",
     ],
     [
       { fan_lockout_cooling_backoff_min: 2.5 },

@@ -3,7 +3,8 @@
 
 When the lockout (``cooling_lockout_below_f``) refuses a cooling cycle that
 rooms are calling for, the fan controller may run the blower alone, like a
-cycle with a hard cap. Drives the whole engine against the fake Home Assistant
+cycle: a 20-minute trial, then on with no limit while the rooms keep cooling.
+Drives the whole engine against the fake Home Assistant
 used by ``test_fan_circulation.py``.
 """
 
@@ -14,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from backend import db
-from backend.engine.fan_controller import LOCKOUT, LockoutDemand
+from backend.engine.fan_controller import LOCKOUT, LockoutDemand, _CallingRoom
 
 from .test_fan_circulation import (
     THERMO,
@@ -76,15 +77,20 @@ async def _ended(client) -> str:
 # ---------------------------------------------------------------------------
 
 
+async def _room_a(client):
+    rooms = await db.get_rooms_for_thermostat(_conn(client), THERMO)
+    return next(r for r in rooms if r.name == "Room A")
+
+
 @pytest.mark.asyncio
 async def test_defaults_are_off_with_a_20_minute_cap(client, fake_ha, tick) -> None:
     await _lockout_zone(client, fake_ha, tick, enabled=False)
     tcs = await (await client.get("/api/thermostats")).json()
     tc = next(t for t in tcs if t["thermostat_entity_id"] == THERMO)
     assert tc["fan_lockout_cooling_enabled"] is False
-    assert tc["fan_lockout_cooling_trial_min"] == 10
+    assert tc["fan_lockout_cooling_check_min"] == 10
     assert tc["fan_lockout_cooling_min_drop"] == 0.3
-    assert tc["fan_lockout_cooling_max_min"] == 20
+    assert tc["fan_lockout_cooling_trial_min"] == 20
     assert tc["fan_lockout_cooling_backoff_min"] == 60
     await tick()
     assert _engine(client).cycle_state.value == "idle"
@@ -99,14 +105,14 @@ async def test_defaults_are_off_with_a_20_minute_cap(client, fake_ha, tick) -> N
     [
         ("fan_lockout_cooling_enabled", 1, "fan_lockout_cooling_enabled must be true or false"),
         (
-            "fan_lockout_cooling_trial_min",
+            "fan_lockout_cooling_check_min",
             4,
-            "fan_lockout_cooling_trial_min must be between 5 and 60",
+            "fan_lockout_cooling_check_min must be between 5 and 60",
         ),
         (
-            "fan_lockout_cooling_max_min",
+            "fan_lockout_cooling_trial_min",
             121,
-            "fan_lockout_cooling_max_min must be between 5 and 120",
+            "fan_lockout_cooling_trial_min must be between 5 and 120",
         ),
         (
             "fan_lockout_cooling_backoff_min",
@@ -135,26 +141,7 @@ async def test_invalid_values_are_refused(client, fake_ha, field, value, message
 
 
 @pytest.mark.asyncio
-async def test_the_trial_cannot_outlast_the_cap(client, fake_ha) -> None:
-    _seed_thermostat(fake_ha)
-    resp = await client.put(
-        f"/api/thermostats/{THERMO}",
-        json={"fan_lockout_cooling_trial_min": 25, "fan_lockout_cooling_max_min": 20},
-    )
-    assert resp.status == 400
-    assert (await resp.json())["error"] == (
-        "fan_lockout_cooling_trial_min must not be longer than fan_lockout_cooling_max_min"
-    )
-    resp = await client.post(
-        "/api/thermostats",
-        json={
-            "thermostat_entity_id": "climate.other",
-            "total_vents_count": 4,
-            "fan_lockout_cooling_trial_min": 30,
-        },
-    )
-    assert resp.status == 400
-    assert "fan_lockout_cooling_trial_min must not be longer" in (await resp.json())["error"]
+async def test_registering_with_a_bad_min_drop_is_refused(client, fake_ha) -> None:
     resp = await client.post(
         "/api/thermostats",
         json={
@@ -178,9 +165,9 @@ async def test_registering_a_thermostat_stores_every_lockout_setting(client, fak
             "thermostat_entity_id": "climate.other",
             "total_vents_count": 4,
             "fan_lockout_cooling_enabled": True,
-            "fan_lockout_cooling_trial_min": 8,
+            "fan_lockout_cooling_check_min": 8,
             "fan_lockout_cooling_min_drop": 0.5,
-            "fan_lockout_cooling_max_min": 30,
+            "fan_lockout_cooling_trial_min": 30,
             "fan_lockout_cooling_backoff_min": 0,
         },
     )
@@ -188,9 +175,9 @@ async def test_registering_a_thermostat_stores_every_lockout_setting(client, fak
     tc = await db.get_thermostat_config(_conn(client), "climate.other")
     assert tc.fan_lockout_cooling_enabled is True
     assert (
-        tc.fan_lockout_cooling_trial_min,
+        tc.fan_lockout_cooling_check_min,
         tc.fan_lockout_cooling_min_drop,
-        tc.fan_lockout_cooling_max_min,
+        tc.fan_lockout_cooling_trial_min,
         tc.fan_lockout_cooling_backoff_min,
     ) == (8, 0.5, 30, 0)
 
@@ -225,7 +212,7 @@ async def test_celsius_min_drop_is_stored_as_a_fahrenheit_delta(client, fake_ha)
 
 
 @pytest.mark.asyncio
-async def test_a_refused_cooling_cycle_starts_a_capped_fan_run(client, fake_ha, tick) -> None:
+async def test_a_refused_cooling_cycle_starts_a_fan_run(client, fake_ha, tick) -> None:
     await _run_started(client, fake_ha, tick)
     engine = _engine(client)
     assert engine.cycle_state.value == "idle", "the lockout still refuses the cycle"
@@ -238,8 +225,8 @@ async def test_a_refused_cooling_cycle_starts_a_capped_fan_run(client, fake_ha, 
     start = next(e for e in events if e.startswith("Fan cooling started"))
     assert start.startswith(
         f"Fan cooling started on {THERMO} in place of a cooling cycle the outdoor lockout "
-        "refused — fan on for up to 20 min; outdoor 30.0°F is below the 36.0°F cooling "
-        "lockout; trial 10 min; Room A 74.0°F (target 70.0°F, trend unknown)"
+        "refused — fan on for 20 min, longer while the rooms keep cooling; outdoor 30.0°F "
+        "is below the 36.0°F cooling lockout; Room A 74.0°F (target 70.0°F, trend unknown)"
     ), start
     assert "Holding vents closed in Bedroom during the fan cooling" in " ".join(events)
     status = engine.fan.status_dict()
@@ -397,37 +384,77 @@ async def test_a_rejected_fan_command_is_logged_as_fan_cooling(client, fake_ha, 
 
 
 @pytest.mark.asyncio
-async def test_a_working_trial_runs_on_to_the_cap(client, fake_ha, tick) -> None:
+async def test_a_cooling_run_goes_past_the_trial_until_it_levels_out(client, fake_ha, tick) -> None:
+    """While the rooms keep dropping the fan keeps going past 20 minutes; once
+    the rolling 10-minute window shows less than the minimum drop, it ends."""
     await _run_started(client, fake_ha, tick)
-    _age_run(client, 10)
-    await _set_temp(fake_ha, "Room A", 73.5)
-    await tick()
     fan = _engine(client).fan
+    _age_run(client, 15)
+    await _set_temp(fake_ha, "Room A", 73.6)
+    await tick()
+    assert fan.run is not None and not fan._trial.passed, "not judged before 20 min"
+    _age_run(client, 5)
+    await _set_temp(fake_ha, "Room A", 73.4)
+    await tick()
     assert fan.run is not None and fan._trial.passed
     assert (
-        f"Fan cooling on {THERMO} is working — the rooms dropped 0.50°F in 10 min "
-        "(-0.050°F/min with the fan on, unknown before); running on until they reach target "
-        "or the 20 min cap"
+        f"Fan cooling on {THERMO} is working — the rooms dropped 0.60°F in 20 min "
+        "(-0.030°F/min with the fan on, unknown before); running on until they reach "
+        "target or drop less than 0.30°F in 10 min"
     ) in await _fan_events(client)
-    await _set_temp(fake_ha, "Room A", 73.2)
-    _age_run(client, 10)
+    assert fan.run.planned_end_at > datetime.now(UTC) + timedelta(minutes=9)
+    room_a = await _room_a(client)
+    # History shorter than the window (only seconds of samples): goes on.
     await tick()
-    assert await _ended(client) == "reached the 20 min cap"
+    assert fan.run is not None
+    # Ten minutes ago 73.4, now 73.0: still dropping 0.4 °F, so past 20 it goes on.
+    fan._temp_history.clear()
+    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.4}))
+    await _set_temp(fake_ha, "Room A", 73.0)
+    await tick()
+    assert fan.run is not None
+    # The last ten minutes only 0.1 °F: leveled out.
+    fan._temp_history.clear()
+    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.0}))
+    await _set_temp(fake_ha, "Room A", 72.9)
+    await tick()
+    assert await _ended(client) == (
+        "leveled out: the rooms dropped 0.10°F in the last 10 min, less than 0.30°F"
+    )
     assert _fan_mode(fake_ha) == "auto"
+    assert fan._backoff_until is None, "a run that cooled does not back off"
     end = (await _fan_events(client))[-1]
-    assert end.startswith(f"Fan cooling ended on {THERMO} — reached the 20 min cap; ")
-    assert "Room A 74.0→73.2°F (-0.040°F/min, before unknown)" in end
+    assert end.startswith(f"Fan cooling ended on {THERMO} — leveled out: ")
+    assert "Room A 74.0→72.9°F (" in end
     assert fake_ha.get_state("cover.bedroom_vent_0")["state"] == "open"
 
 
 @pytest.mark.asyncio
-async def test_a_trial_that_does_not_cool_ends_the_run_and_backs_off(client, fake_ha, tick) -> None:
+async def test_a_window_with_no_reading_ends_the_run(client, fake_ha, tick) -> None:
     await _run_started(client, fake_ha, tick)
-    _age_run(client, 10)
-    await _set_temp(fake_ha, "Room A", 73.9)
+    fan = _engine(client).fan
+    _age_run(client, 20)
+    await _set_temp(fake_ha, "Room A", 73.5)
+    await tick()
+    assert fan._trial.passed
+    room_a = await _room_a(client)
+    fan._temp_history.clear()
+    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=10), {room_a.id: 73.5}))
+    fake_ha.seed_state("sensor.room_a_temp", "unavailable", {})
+    await tick()
+    assert await _ended(client) == "leveled out: no room still cooling has a reading"
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_does_not_cool_ends_at_the_trial_and_backs_off(
+    client, fake_ha, tick
+) -> None:
+    await _run_started(client, fake_ha, tick)
+    _age_run(client, 20)
+    await _set_temp(fake_ha, "Room A", 74.2)  # warmer: going the wrong way
     await tick()
     assert await _ended(client) == (
-        "not cooling: the rooms dropped 0.10°F in 10 min, less than 0.30°F"
+        "not cooling: the rooms dropped -0.20°F in 20 min, less than 0.30°F"
     )
     assert _fan_mode(fake_ha) == "auto"
     fan = _engine(client).fan
@@ -444,24 +471,58 @@ async def test_a_trial_that_does_not_cool_ends_the_run_and_backs_off(client, fak
 
 
 @pytest.mark.asyncio
-async def test_a_drop_no_faster_than_before_fails_the_trial(client, fake_ha, tick) -> None:
+async def test_a_room_warming_ends_the_run_early_and_backs_off(client, fake_ha, tick) -> None:
+    """A clear rise ends the run at any point, inside the 20 minutes too."""
     await _run_started(client, fake_ha, tick)
     fan = _engine(client).fan
-    (calling,) = fan._trial.rooms.values()
-    calling.pre_rate = -0.08  # the room was already falling faster
-    _age_run(client, 10)
-    await _set_temp(fake_ha, "Room A", 73.5)
+    _age_run(client, 3)
+    await _set_temp(fake_ha, "Room A", 73.6)
     await tick()
-    assert await _ended(client) == (
-        "not cooling: the rooms fell -0.050°F/min with the fan on, no faster than "
-        "-0.080°F/min before it"
+    await _set_temp(fake_ha, "Room A", 74.0)  # +0.4 from its lowest: noise, goes on
+    await tick()
+    assert fan.run is not None
+    await _set_temp(fake_ha, "Room A", 74.1)  # +0.5 from its lowest
+    await tick()
+    assert await _ended(client) == "warming: Room A rose 0.50°F from its lowest 73.6°F"
+    assert fan._backoff_until is not None
+
+
+@pytest.mark.asyncio
+async def test_a_warming_room_is_not_hidden_by_one_that_cools(client, fake_ha, tick) -> None:
+    await _run_started(client, fake_ha, tick)
+    fan = _engine(client).fan
+    other = next(iter(fan._trial.rooms.values()))
+    fan._trial.rooms["fake-room"] = _CallingRoom(
+        room=other.room, target=70.0, start_temp=75.0, pre_rate=None
     )
+    # The real room warms 0.6 °F; the fake one reads 75 → 73 (on average cooling).
+    real = fan._room_now
+    fan._room_now = lambda c: 73.0 if c.start_temp == 75.0 else real(c)
+    await _set_temp(fake_ha, "Room A", 74.6)
+    await tick()
+    assert (await _ended(client)).startswith("warming: Room A rose 0.60°F")
+
+
+@pytest.mark.asyncio
+async def test_a_room_at_target_that_warms_does_not_end_the_run(client, fake_ha, tick) -> None:
+    await _run_started(client, fake_ha, tick)
+    fan = _engine(client).fan
+    c = next(iter(fan._trial.rooms.values()))
+    c.lowest = 69.0  # it had cooled below target
+    await _set_temp(fake_ha, "Room A", 70.0)  # +1 from lowest, but at target
+    fan._trial.rooms["fake-room"] = _CallingRoom(
+        room=c.room, target=70.0, start_temp=75.0, pre_rate=None
+    )
+    real = fan._room_now
+    fan._room_now = lambda x: 75.0 if x.start_temp == 75.0 else real(x)
+    await tick()
+    assert fan.run is not None
 
 
 @pytest.mark.asyncio
 async def test_a_trial_with_no_reading_fails(client, fake_ha, tick) -> None:
     await _run_started(client, fake_ha, tick, fan_lockout_cooling_backoff_min=0)
-    _age_run(client, 10)
+    _age_run(client, 20)
     fake_ha.seed_state("sensor.room_a_temp", "unavailable", {})
     await tick()
     assert await _ended(client) == "not cooling: no room it was cooling has a reading"
@@ -541,9 +602,150 @@ async def test_no_trend_when_the_window_has_no_reading_for_the_room(client, fake
 @pytest.mark.asyncio
 async def test_the_run_goes_on_before_the_trial_is_due(client, fake_ha, tick) -> None:
     await _run_started(client, fake_ha, tick)
-    _age_run(client, 5)
+    _age_run(client, 15)
     await _set_temp(fake_ha, "Room A", 73.9)
     await tick()
     fan = _engine(client).fan
     assert fan.run is not None
     assert not fan._trial.passed
+
+
+# ---------------------------------------------------------------------------
+# Scenarios, minute by minute (Issue #805)
+# ---------------------------------------------------------------------------
+
+
+def _advance(client, minutes: float = 1) -> None:
+    """Move the run, its temperature history and any backoff *minutes* into
+    the past, as if that much time had gone by."""
+    fan = _engine(client).fan
+    shift = timedelta(minutes=minutes)
+    if fan.run is not None:
+        fan.run.started_at -= shift
+        fan.run.planned_end_at -= shift
+    fan._temp_history = type(fan._temp_history)((at - shift, t) for at, t in fan._temp_history)
+    if fan._backoff_until is not None:
+        fan._backoff_until -= shift
+
+
+async def _minutes(client, fake_ha, tick, temps: list[float]) -> int | None:
+    """Feed Room A one reading per minute; the minute the run ended, or None."""
+    fan = _engine(client).fan
+    for minute, temp in enumerate(temps, start=1):
+        _advance(client)
+        await _set_temp(fake_ha, "Room A", temp)
+        await tick()
+        if fan.run is None:
+            return minute
+    return None
+
+
+@pytest.mark.asyncio
+async def test_scenario_cooling_for_30_min_then_flat_ends_when_it_levels_out(
+    client, fake_ha, tick
+) -> None:
+    """Cools 0.05 °F/min for 30 minutes (74 → 72.5, past the 20 minutes),
+    then sits at 72.5: the run ends once the last 10 minutes dropped less than
+    0.3 °F, without a backoff."""
+    await _run_started(client, fake_ha, tick)
+    cooling = [round(74.0 - 0.05 * m, 2) for m in range(1, 31)]
+    ended = await _minutes(client, fake_ha, tick, cooling + [72.5] * 15)
+    assert ended is not None and 30 < ended <= 40, ended
+    assert (await _ended(client)).startswith("leveled out: the rooms dropped 0.2")
+    assert _engine(client).fan._backoff_until is None
+
+
+@pytest.mark.asyncio
+async def test_scenario_still_cooling_keeps_running_past_20_min(client, fake_ha, tick) -> None:
+    await _run_started(client, fake_ha, tick)
+    temps = [round(74.0 - 0.05 * m, 2) for m in range(1, 46)]  # 45 min, 74 → 71.75
+    assert await _minutes(client, fake_ha, tick, temps) is None
+    assert _engine(client).fan.run is not None
+
+
+@pytest.mark.asyncio
+async def test_scenario_cooling_until_target_ends_at_target(client, fake_ha, tick) -> None:
+    await _run_started(client, fake_ha, tick)
+    temps = [round(74.0 - 0.1 * m, 2) for m in range(1, 46)]
+    assert await _minutes(client, fake_ha, tick, temps) == 40  # 74 - 4.0 = 70.0
+    assert await _ended(client) == "the rooms reached their targets"
+
+
+@pytest.mark.asyncio
+async def test_scenario_flat_for_the_first_20_min_ends_at_20_and_backs_off(
+    client, fake_ha, tick
+) -> None:
+    await _run_started(client, fake_ha, tick)
+    assert await _minutes(client, fake_ha, tick, [74.0, 74.1, 73.9] * 8) == 20
+    assert (await _ended(client)).startswith("not cooling: ")
+    assert _engine(client).fan._backoff_until is not None
+
+
+@pytest.mark.asyncio
+async def test_scenario_warming_ends_the_run_early(client, fake_ha, tick) -> None:
+    await _run_started(client, fake_ha, tick)
+    temps = [73.8, 73.7, 73.8, 73.9, 74.0, 74.1, 74.2, 74.3]
+    assert await _minutes(client, fake_ha, tick, temps) == 7  # 74.2 is 0.5 above 73.7
+    assert await _ended(client) == "warming: Room A rose 0.50°F from its lowest 73.7°F"
+
+
+@pytest.mark.asyncio
+async def test_scenario_lockout_lifts_after_20_min_and_the_ac_takes_over(
+    client, fake_ha, tick
+) -> None:
+    """The lockout is checked every tick: once it lifts with the rooms still
+    calling, the cycle starts that tick, with no wait for the fan run."""
+    await _run_started(client, fake_ha, tick, min_cycle_offtime_min=10)
+    temps = [round(74.0 - 0.05 * m, 2) for m in range(1, 26)]
+    assert await _minutes(client, fake_ha, tick, temps) is None
+    assert _engine(client).fan._trial.passed
+    _set_outdoor(fake_ha, 50.0)
+    await tick()
+    assert _engine(client).cycle_state.value == "running"
+    assert await _ended(client) == "cycle starting"
+
+
+@pytest.mark.asyncio
+async def test_scenario_lockout_lifts_with_the_rooms_no_longer_calling(
+    client, fake_ha, tick
+) -> None:
+    """Cooled below where the AC would be called: the lockout lifting ends
+    the fan run and no cycle starts."""
+    await _run_started(client, fake_ha, tick)
+    await _set_temp(fake_ha, "Room A", 70.4)
+    await tick()
+    assert _engine(client).fan.run is not None, "still above target, still locked out"
+    _set_outdoor(fake_ha, 50.0)
+    await tick()
+    assert await _ended(client) == "the cooling lockout lifted: outdoor 50.0°F"
+    assert _engine(client).cycle_state.value == "idle"
+
+
+@pytest.mark.asyncio
+async def test_scenario_the_backoff_never_delays_the_ac(client, fake_ha, tick) -> None:
+    """A failed run's backoff only holds back the next fan run; and a fan run
+    does not start the compressor off-time clock."""
+    await _run_started(client, fake_ha, tick, min_cycle_offtime_min=10)
+    assert await _minutes(client, fake_ha, tick, [74.0] * 20) == 20
+    engine = _engine(client)
+    assert engine.fan._backoff_until is not None
+    assert not engine._in_offtime_lockout(await db.get_thermostat_config(_conn(client), THERMO))
+    _set_outdoor(fake_ha, 50.0)
+    await tick()
+    assert engine.cycle_state.value == "running"
+
+
+@pytest.mark.asyncio
+async def test_scenario_a_real_cycle_off_time_still_applies(client, fake_ha, tick) -> None:
+    """A cycle that ended 3 minutes ago still owes the rest of its 10-minute
+    off time when the lockout lifts."""
+    await _run_started(client, fake_ha, tick, min_cycle_offtime_min=10)
+    engine = _engine(client)
+    engine._last_cycle_ended_at = datetime.now(UTC) - timedelta(minutes=3)
+    _set_outdoor(fake_ha, 50.0)
+    await tick()
+    assert engine.cycle_state.value == "idle"
+    assert await _ended(client) == "the cooling lockout lifted: outdoor 50.0°F"
+    engine._last_cycle_ended_at = datetime.now(UTC) - timedelta(minutes=11)
+    await tick()
+    assert engine.cycle_state.value == "running"

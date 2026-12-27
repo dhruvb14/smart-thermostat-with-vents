@@ -71,10 +71,10 @@ The **Fan** section runs the HVAC fan, through the thermostat or a switch you pi
 | **Mode that runs the fan** (`fan_on_mode`) | Auto-detect (`on`) | a mode the thermostat reports | The fan mode used for a run; the list comes from the thermostat. |
 | **Or a switch that runs the fan** (`fan_entity_id`) | none | a `switch.*`, `fan.*` or `input_boolean.*` entity | For a thermostat Home Assistant cannot run the fan on, or a blower run by something else: a run turns this on, then off, and the fan mode does not apply. |
 | **Cool with the fan while the cold keeps the AC locked out** (`fan_lockout_cooling_enabled`) | off | on / off | When the cooling lockout refuses a cooling cycle, run the fan instead and check that the rooms cool. Needs the cooling lockout set under Equipment protection. |
-| **Check it is working after (min)** (`fan_lockout_cooling_trial_min`) | 10 | 5–60, whole minutes | When the run checks the rooms; no longer than the maximum. |
-| **Rooms must have dropped by** (`fan_lockout_cooling_min_drop`) | 0.3 °F | 0.1–5 °F | The drop the check needs, and the rooms must also be falling faster than before the run. A temperature difference (delta). |
-| **Run the fan for at most (min)** (`fan_lockout_cooling_max_min`) | 20 | 5–120, whole minutes | The hard cap on one run. |
-| **If it did not cool, wait (min)** (`fan_lockout_cooling_backoff_min`) | 60 | 0–720, whole minutes | No new run for this long after a failed check. |
+| **Give it this long to start cooling (min)** (`fan_lockout_cooling_trial_min`) | 20 | 5–120, whole minutes | The trial: the rooms must have dropped by the amount below by then, or the run ends. |
+| **Rooms must drop at least** (`fan_lockout_cooling_min_drop`) | 0.3 °F | 0.1–5 °F | The drop the trial needs, and the drop each rolling stretch after it needs. A temperature difference (delta). |
+| **Then keep going while they drop that much every (min)** (`fan_lockout_cooling_check_min`) | 10 | 5–60, whole minutes | After the trial the run has no limit; it ends when the rooms drop less than the minimum over this rolling stretch. |
+| **If it did not cool, wait (min)** (`fan_lockout_cooling_backoff_min`) | 60 | 0–720, whole minutes | No new run for this long after a failed trial or a room warming. Never delays the AC. |
 
 Only **Rooms must have dropped by** is a temperature: like every other temperature field it is typed in the display unit and converted once by the API (`_delta_to_f`). They are accepted by `POST /api/thermostats` and `PUT /api/thermostats/{id}` (400 with a clear message outside the ranges above; the two entities must exist in Home Assistant and be of the right kind when they change). MQTT exposes only the three purge/circulation durations; the rest, the fan cooling settings included, are install-time preferences.
 

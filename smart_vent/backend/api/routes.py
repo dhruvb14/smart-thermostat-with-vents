@@ -388,8 +388,8 @@ _FAN_INT_BOUNDS: dict[str, tuple[int, int]] = {
 # Fan cooling while the outdoor cooling lockout blocks cooling (Issue #805):
 # whole minutes, same rules as the fan fields above.
 _FAN_LOCKOUT_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "fan_lockout_cooling_trial_min": (5, 60),
-    "fan_lockout_cooling_max_min": (5, 120),
+    "fan_lockout_cooling_check_min": (5, 60),
+    "fan_lockout_cooling_trial_min": (5, 120),
     "fan_lockout_cooling_backoff_min": (0, 720),
 }
 _FAN_INT_BOUNDS.update(_FAN_LOCKOUT_INT_BOUNDS)
@@ -537,15 +537,6 @@ def _validate_fan_lockout_min_drop(val: object, unit: str) -> tuple[web.Response
             f"and {round(hi * scale, 2):g}°{unit}"
         ), 0.0
     return None, val_f
-
-
-def _fan_lockout_trial_error(tc: ThermostatConfig) -> web.Response | None:
-    """The trial must end no later than the run's cap (Issue #805)."""
-    if tc.fan_lockout_cooling_trial_min > tc.fan_lockout_cooling_max_min:
-        return error(
-            "fan_lockout_cooling_trial_min must not be longer than fan_lockout_cooling_max_min"
-        )
-    return None
 
 
 def _fan_quiet_hours_error(tc: ThermostatConfig) -> web.Response | None:
@@ -1961,9 +1952,9 @@ async def create_thermostat(request: web.Request) -> web.Response:
         "fan_entity_id",
         "fan_humidity_entity_id",
         "fan_lockout_cooling_enabled",
-        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_check_min",
         "fan_lockout_cooling_min_drop",
-        "fan_lockout_cooling_max_min",
+        "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
@@ -2102,7 +2093,7 @@ async def create_thermostat(request: web.Request) -> web.Response:
                 setattr(tc, field, body[field])
             else:
                 setattr(tc, field, body[field])
-    quiet_err = _fan_quiet_hours_error(tc) or _fan_lockout_trial_error(tc)
+    quiet_err = _fan_quiet_hours_error(tc)
     if quiet_err is not None:
         return quiet_err
     await db.upsert_thermostat_config(conn, tc)
@@ -2183,9 +2174,9 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
         "fan_entity_id",
         "fan_humidity_entity_id",
         "fan_lockout_cooling_enabled",
-        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_check_min",
         "fan_lockout_cooling_min_drop",
-        "fan_lockout_cooling_max_min",
+        "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
@@ -2318,7 +2309,7 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
                 setattr(tc, field, body[field])
             else:
                 setattr(tc, field, body[field])
-    quiet_err = _fan_quiet_hours_error(tc) or _fan_lockout_trial_error(tc)
+    quiet_err = _fan_quiet_hours_error(tc)
     if quiet_err is not None:
         return quiet_err
     await db.upsert_thermostat_config(conn, tc)

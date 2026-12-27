@@ -545,9 +545,9 @@ describe("FanSettings (#779) — fan switch", () => {
 const LOCKOUT_DEFAULTS = {
   ...FAN_DEFAULTS,
   fan_lockout_cooling_enabled: false,
-  fan_lockout_cooling_trial_min: 10,
+  fan_lockout_cooling_check_min: 10,
   fan_lockout_cooling_min_drop: 0.3,
-  fan_lockout_cooling_max_min: 20,
+  fan_lockout_cooling_trial_min: 20,
   fan_lockout_cooling_backoff_min: 60,
   cooling_lockout_below_f: 36,
 };
@@ -556,14 +556,14 @@ describe("FanSettings (#805) — fan cooling during the cooling lockout", () => 
   it("shows the defaults, all off until ticked", async () => {
     await renderFan(LOCKOUT_DEFAULTS);
     expect(field("lockout").checked).toBe(false);
-    expect(field("lockout-trial").value).toBe("10");
+    expect(field("lockout-check").value).toBe("10");
     expect(field("lockout-drop").value).toBe("0.3");
-    expect(field("lockout-max").value).toBe("20");
+    expect(field("lockout-trial").value).toBe("20");
     expect(field("lockout-backoff").value).toBe("60");
-    for (const suffix of ["lockout-trial", "lockout-drop", "lockout-max", "lockout-backoff"]) {
+    for (const suffix of ["lockout-check", "lockout-drop", "lockout-trial", "lockout-backoff"]) {
       expect(field(suffix)).toBeDisabled();
     }
-    expect(screen.getByText("Rooms must have dropped by (°F)")).toBeInTheDocument();
+    expect(screen.getByText("Rooms must drop at least (°F)")).toBeInTheDocument();
     expect(screen.queryByTestId("fan-lockout-no-lockout")).not.toBeInTheDocument();
   });
 
@@ -571,25 +571,41 @@ describe("FanSettings (#805) — fan cooling during the cooling lockout", () => 
     await renderFan(LOCKOUT_DEFAULTS, { unit: "C" });
     fireEvent.click(field("lockout"));
     expect(latest.fan_lockout_cooling_enabled).toBe(true);
-    fireEvent.change(field("lockout-trial"), { target: { value: "8" } });
+    fireEvent.change(field("lockout-check"), { target: { value: "8" } });
     fireEvent.change(field("lockout-drop"), { target: { value: "0.5" } });
-    fireEvent.change(field("lockout-max"), { target: { value: "25" } });
+    fireEvent.change(field("lockout-trial"), { target: { value: "25" } });
     fireEvent.change(field("lockout-backoff"), { target: { value: "30" } });
-    expect(latest.fan_lockout_cooling_trial_min).toBe(8);
+    expect(latest.fan_lockout_cooling_check_min).toBe(8);
     expect(latest.fan_lockout_cooling_min_drop).toBe(0.5);
-    expect(latest.fan_lockout_cooling_max_min).toBe(25);
+    expect(latest.fan_lockout_cooling_trial_min).toBe(25);
     expect(latest.fan_lockout_cooling_backoff_min).toBe(30);
-    expect(screen.getByText("Rooms must have dropped by (°C)")).toBeInTheDocument();
+    expect(screen.getByText("Rooms must drop at least (°C)")).toBeInTheDocument();
     fireEvent.change(field("lockout-drop"), { target: { value: "" } });
     expect(field("lockout-drop").value).toBe("");
     expect(latest.fan_lockout_cooling_min_drop).toBeNaN();
   });
 
+  it.each([
+    ["F", "0.5°F"],
+    ["C", "0.28°C"],
+  ] as const)("names the warming limit in the display unit (%s)", async (unit, rise) => {
+    await renderFan(LOCKOUT_DEFAULTS, { unit });
+    expect(
+      screen.getByText((_, el) =>
+        Boolean(
+          el?.classList.contains("more-hint-body") &&
+          el.textContent?.includes(`warms ${rise} above the lowest it read`) &&
+          el.textContent.includes("with no limit")
+        )
+      )
+    ).toBeInTheDocument();
+  });
+
   it("shows the default drop in the display unit when an older backend sends none", async () => {
     await renderFan(FAN_DEFAULTS, { unit: "C" });
     expect(field("lockout-drop").value).toBe("0.17");
-    expect(field("lockout-trial").value).toBe("10");
-    expect(field("lockout-max").value).toBe("20");
+    expect(field("lockout-check").value).toBe("10");
+    expect(field("lockout-trial").value).toBe("20");
     expect(field("lockout-backoff").value).toBe("60");
   });
 

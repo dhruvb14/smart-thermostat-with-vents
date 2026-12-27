@@ -104,9 +104,9 @@ class TestThermostatColumns:
         # Fan cooling during the cooling lockout (Issue #805): off, 20 min cap.
         assert tc.fan_lockout_cooling_enabled is False
         assert (
-            tc.fan_lockout_cooling_trial_min,
+            tc.fan_lockout_cooling_check_min,
             tc.fan_lockout_cooling_min_drop,
-            tc.fan_lockout_cooling_max_min,
+            tc.fan_lockout_cooling_trial_min,
             tc.fan_lockout_cooling_backoff_min,
         ) == (10, 0.3, 20, 60)
 

@@ -297,16 +297,17 @@ class ThermostatConfig:
     fan_humidity_entity_id: str | None = None
     # Fan cooling while the outdoor cooling lockout blocks a cooling cycle
     # (Issue #805). Off by default. When the lockout (cooling_lockout_below_f)
-    # refuses a cooling cycle that rooms are calling for, run the blower alone
-    # for up to fan_lockout_cooling_max_min. After fan_lockout_cooling_trial_min
-    # the rooms that called must have dropped by at least
-    # fan_lockout_cooling_min_drop (a °F DELTA) and faster than before the run,
-    # or the run ends and the thermostat waits fan_lockout_cooling_backoff_min
-    # before trying again.
+    # refuses a cooling cycle that rooms are calling for, run the blower alone.
+    # After fan_lockout_cooling_trial_min the rooms that called must have
+    # dropped by at least fan_lockout_cooling_min_drop (a °F DELTA), or the run
+    # ends and the thermostat waits fan_lockout_cooling_backoff_min before
+    # trying again. A run that is cooling goes on, checked every
+    # fan_lockout_cooling_check_min, until the rooms reach target or drop less
+    # than the minimum in one check (leveled out). No overall limit.
     fan_lockout_cooling_enabled: bool = False
-    fan_lockout_cooling_trial_min: int = 10
+    fan_lockout_cooling_check_min: int = 10
     fan_lockout_cooling_min_drop: float = 0.3
-    fan_lockout_cooling_max_min: int = 20
+    fan_lockout_cooling_trial_min: int = 20
     fan_lockout_cooling_backoff_min: int = 60
     # Short-cycle protection (Issue #208). Rapid stop/start of a compressor is a
     # primary equipment-failure mode.

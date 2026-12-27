@@ -4,7 +4,7 @@ Plenum can run the HVAC fan (the blower), with no heating or cooling, in three s
 
 - **Fan purge after a cycle.** When a heating or cooling cycle ends normally, the blower keeps running for a few minutes. The heat or cold still in the furnace, the coil and the ducts then lands in the house instead of soaking away into the attic or basement.
 - **Air circulation.** Once the fan has sat idle for a while (60 minutes by default), Plenum runs it for a few minutes on its own. This evens out the rooms and moves the air through the filter.
-- **Fan cooling while the AC is locked out.** When the outdoor [cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) refuses a cooling cycle because it is too cold outside, Plenum can run the fan in its place for up to 20 minutes and check that the warm rooms actually cool. See [fan cooling while the AC is locked out](#fan-cooling-while-the-ac-is-locked-out).
+- **Fan cooling while the AC is locked out.** When the outdoor [cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) refuses a cooling cycle because it is too cold outside, Plenum can run the fan in its place, give it 20 minutes to show the warm rooms are cooling, and keep it running for as long as they keep cooling. See [fan cooling while the AC is locked out](#fan-cooling-while-the-ac-is-locked-out).
 
 All three are set per thermostat on the **Thermostats** page and **ship off**. With every fan setting at its default, the engine does exactly what it did before the feature existed.
 
@@ -58,10 +58,10 @@ All on the **Thermostats** page, in the **Fan** section of each thermostat. None
 | **Mode that runs the fan** (`fan_on_mode`) | Auto-detect | a mode the thermostat reports | The fan mode Plenum switches to for a run. Auto-detect picks the one called `on` (any capitalization). The list comes from the thermostat's live `fan_modes`. Does not apply while a fan switch is picked. |
 | **Or a switch that runs the fan** (`fan_entity_id`) | none | a `switch.*`, `fan.*` or `input_boolean.*` entity | Runs the fan by turning this on and off instead of through the thermostat. See [a fan switch](#a-fan-switch). |
 | **Cool with the fan while the cold keeps the AC locked out** (`fan_lockout_cooling_enabled`) | off | on / off | Runs the fan in place of a cooling cycle the [cooling lockout](#fan-cooling-while-the-ac-is-locked-out) refused. |
-| **Check it is working after (min)** (`fan_lockout_cooling_trial_min`) | 10 | 5–60, whole minutes, no longer than the maximum below | When the run checks that the rooms cooled. |
-| **Rooms must have dropped by** (`fan_lockout_cooling_min_drop`) | 0.3 °F (0.17 °C) | 0.1–5 °F, in the display unit | How much the rooms that called for cooling must have dropped by the check. A temperature difference, so °C is ×5/9 with no −32. |
-| **Run the fan for at most (min)** (`fan_lockout_cooling_max_min`) | 20 | 5–120, whole minutes | The run's hard cap. |
-| **If it did not cool, wait (min)** (`fan_lockout_cooling_backoff_min`) | 60 | 0–720, whole minutes | After a run that failed its check, no new run starts for this long. |
+| **Give it this long to start cooling (min)** (`fan_lockout_cooling_trial_min`) | 20 | 5–120, whole minutes | The trial: by then the rooms must have dropped by the amount below, or the run ends. |
+| **Rooms must drop at least** (`fan_lockout_cooling_min_drop`) | 0.3 °F (0.17 °C) | 0.1–5 °F, in the display unit | The drop the trial needs, and the drop every rolling stretch after it needs. A temperature difference, so °C is ×5/9 with no −32. |
+| **Then keep going while they drop that much every (min)** (`fan_lockout_cooling_check_min`) | 10 | 5–60, whole minutes | The rolling stretch that decides when the rooms have leveled out, after the trial. |
+| **If it did not cool, wait (min)** (`fan_lockout_cooling_backoff_min`) | 60 | 0–720, whole minutes | After a run that failed its trial or ended because a room warmed, no new run starts for this long. The AC is never delayed by it. |
 
 With the defaults and circulation set to 10 minutes, the fan runs 10 minutes in every 70 while nothing else runs.
 
@@ -119,7 +119,7 @@ A run that is due but held back writes one `Fan circulation is due … but waiti
 
 ## Fan cooling while the AC is locked out
 
-On a cold night the [cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) (`cooling_lockout_below_f`, #209) refuses to run the AC compressor. A room can still call for cooling then, typically one that a heating cycle for another room overheated through its closed vent (#806). Without this setting the room waits until it cools on its own. With it on, Plenum runs the fan alone instead, like a short cooling cycle with a hard cap, and checks that it works (#805).
+On a cold night the [cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) (`cooling_lockout_below_f`, #209) refuses to run the AC compressor. A room can still call for cooling then, typically one that a heating cycle for another room overheated through its closed vent (#806). Without this setting the room waits until it cools on its own. With it on, Plenum runs the fan alone instead, like a cooling cycle, and keeps checking that it works (#805).
 
 **Starts** on the minute the engine refuses a cooling cycle because of the lockout, when all of these hold:
 
@@ -131,25 +131,32 @@ On a cold night the [cooling lockout](./safety.md#outdoor-temperature-cooling-lo
 
 Quiet hours do not apply: this runs in place of a cooling cycle, not as circulation. The vents follow the comfort protection with every room pushed cooler: the calling rooms stay open, and rooms at or below their target are held closed as far as the airflow floor allows.
 
-**The check.** At **Check it is working after** (10 minutes by default) Plenum compares the calling rooms with their temperatures at the start, averaged over the rooms:
+Every condition below is checked on every engine tick (once a minute) for as long as the run lasts.
 
-- they must have dropped by at least **Rooms must have dropped by** (0.3 °F), and
-- they must be falling faster than in the minutes before the run, when Plenum has that trend (it keeps the last 20 minutes of room temperatures while the setting is on, and uses a reading 5 to 15 minutes old).
+**The trial.** For **Give it this long to start cooling** (20 minutes by default) the run is left to work. At the end of it Plenum compares the calling rooms with their temperatures at the start, averaged over the rooms: they must have dropped by at least **Rooms must drop at least** (0.3 °F). If not (flat, or warmer), the run ends as `not cooling: …` and no new run starts for **If it did not cool, wait** (60 minutes). The trend from before the run is logged next to the rate with the fan on, for comparison, but does not decide.
 
-If either fails, the run ends as `not cooling: …` with both rates, and no new run starts for **If it did not cool, wait** (60 minutes). If both hold, the run carries on.
+**After the trial: no limit, until the rooms level out.** A run that passed keeps going for as long as it keeps cooling. Every minute Plenum looks back **Then keep going while they drop that much every** (10 minutes) and averages the drop of the calling rooms still above their target. Under 0.3 °F in that rolling stretch, the rooms have leveled out and the run ends as `leveled out: …`, without the wait. Comparing readings 10 minutes apart against 0.3 °F, rather than asking for "no movement", keeps the 0.1 °F steps and wobble of a room sensor from ending or prolonging a run on their own. Example: rooms cooling 0.05 °F a minute for 30 minutes and then holding still end about 5 minutes later, once the last 10 minutes show less than 0.3 °F.
+
+**Warming stops it at once.** A calling room still above its target that reads 0.5 °F above the lowest it read during the run ends the run on that tick, inside the trial too, as `warming: …`, and the wait applies. This is checked room by room, so one room warming cannot hide behind another one cooling in the average. 0.5 °F is fixed, above the usual sensor wobble.
+
+**The lockout is re-checked every tick.** The run stands in for a cooling cycle only while the lockout refuses one. When it warms up past the lockout and a room still calls for cooling, the engine starts the cooling cycle that same tick, ending the fan run first. A fan run never runs the compressor, so it does not start the compressor off-time (`min_cycle_offtime_min`); only a real cycle that ended recently still makes the AC wait out the rest of its off time. The wait after a failed run only holds back the next fan run, never the AC. When the lockout lifts and no room calls any more (they cooled below the point that calls for cooling), the fan run ends as `the cooling lockout lifted: …` and the rooms wait for the AC like any other time.
+
+The call for cooling (a room above its target plus its deadband) only decides when a run starts. Once running, the fan keeps cooling a room down to its target.
 
 **Ends** at the first of:
 
 | Event | End reason |
 |---|---|
 | Every calling room reaches its target | `the rooms reached their targets` |
-| The check fails | `not cooling: …` (then the wait) |
-| The run reaches **Run the fan for at most** (20 minutes by default) | `reached the 20 min cap` |
-| A cycle starts, for example a cooling cycle once it warms up past the lockout | `cycle starting` |
+| The trial ends without the drop | `not cooling: …` (then the wait) |
+| A calling room warms 0.5 °F above its lowest | `warming: …` (then the wait) |
+| After the trial, the rooms drop less than the minimum over the rolling stretch | `leveled out: …` |
+| The lockout lifts and a room calls for cooling | `cycle starting` (the cooling cycle starts that tick) |
+| The lockout lifts and no room calls | `the cooling lockout lifted: …` |
 | The setting is switched off | `turned off in settings` |
-| Plenum restarts during the run | `Plenum restarted during the run`; the check lives in memory, so the run is ended and the fan restored. The wait after a failed check is also forgotten |
+| Plenum restarts during the run | `Plenum restarted during the run`; the trial lives in memory, so the run is ended and the fan restored. The wait after a failed run is also forgotten |
 
-Every other end in [what ends a run](#what-ends-a-run) applies too. The start event lists the outdoor reading, the lockout threshold and each calling room with its temperature, target and trend before the run; the check and the end events add each room's temperature now and its rate with the fan on, so the effect can be measured from the log after a few cold nights. A skip is logged once per lockout episode with its reason, for example `backing off for 42 more min after a run that did not cool`.
+There is no overall limit on a run that keeps cooling; the vent watchdog and the other ends below still apply. Every other end in [what ends a run](#what-ends-a-run) applies too. The start event lists the outdoor reading, the lockout threshold and each calling room with its temperature, target and trend before the run; the trial and the end events add each room's temperature now and its rate with the fan on, so the effect can be measured from the log after a few cold nights. A skip is logged once per lockout episode with its reason, for example `backing off for 42 more min after a run that did not cool`.
 
 What to expect: on the night that prompted this, a room cooled about 30% faster with the fan on than with it off, so a run shortens the wait rather than removing it. The check exists for houses where the fan does not help at all.
 
@@ -252,8 +259,10 @@ A fan stuck on is the one way this feature can cost energy and humidity, so a re
 | The off-time lockout is active | A purge still runs: it is the blower only, not the compressor |
 | The thermostat reports no fan modes, and no fan switch is picked | Nothing happens; the **Thermostats** page warns and suggests picking a switch |
 | A fan switch is picked | Runs turn it on and off instead of changing the thermostat's fan mode |
-| Cold night, the lockout refuses a cooling cycle for a room at 72 °F (target 68), fan cooling on | Fan on for up to 20 min; rooms at or below target are held; after 10 min the room must be 0.3 °F lower and falling faster than before |
-| The same, but the room has not dropped 0.3 °F after 10 min | The run ends as `not cooling`; no new run for 60 min |
+| Cold night, the lockout refuses a cooling cycle for a room at 72 °F (target 68), fan cooling on | Fan on; rooms at or below target are held; after 20 min the room must be 0.3 °F lower, then it runs on while it keeps dropping 0.3 °F per rolling 10 min, until target |
+| The same, but the room has not dropped 0.3 °F after 20 min | The run ends as `not cooling`; no new run for 60 min |
+| The same, but the room warms 0.5 °F during the run | The run ends at once as `warming`; no new run for 60 min |
+| The same, and it warms up past the lockout mid-run | The cooling cycle starts that tick; the fan run adds no off-time wait |
 | Fan cooling on, but no cooling lockout is set | Nothing happens; the **Thermostats** page warns that the lockout is off |
 
 ## Related

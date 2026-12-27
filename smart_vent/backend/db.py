@@ -228,9 +228,9 @@ CREATE TABLE IF NOT EXISTS thermostat_configs (
     -- Fan cooling while the outdoor cooling lockout blocks cooling (Issue
     -- #805). Off by default. fan_lockout_cooling_min_drop is a °F delta.
     fan_lockout_cooling_enabled INTEGER NOT NULL DEFAULT 0,
-    fan_lockout_cooling_trial_min INTEGER NOT NULL DEFAULT 10,
+    fan_lockout_cooling_check_min INTEGER NOT NULL DEFAULT 10,
     fan_lockout_cooling_min_drop REAL NOT NULL DEFAULT 0.3,
-    fan_lockout_cooling_max_min INTEGER NOT NULL DEFAULT 20,
+    fan_lockout_cooling_trial_min INTEGER NOT NULL DEFAULT 20,
     fan_lockout_cooling_backoff_min INTEGER NOT NULL DEFAULT 60,
     min_cycle_runtime_min INTEGER NOT NULL DEFAULT 0,
     min_cycle_offtime_min INTEGER NOT NULL DEFAULT 0,
@@ -1245,11 +1245,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         (
             "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_enabled "
             "INTEGER NOT NULL DEFAULT 0",
-            "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_trial_min "
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_check_min "
             "INTEGER NOT NULL DEFAULT 10",
             "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_min_drop "
             "REAL NOT NULL DEFAULT 0.3",
-            "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_max_min "
+            "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_trial_min "
             "INTEGER NOT NULL DEFAULT 20",
             "ALTER TABLE thermostat_configs ADD COLUMN fan_lockout_cooling_backoff_min "
             "INTEGER NOT NULL DEFAULT 60",
@@ -1689,12 +1689,12 @@ def _row_to_tc(row) -> ThermostatConfig:
         if "fan_humidity_entity_id" in keys
         else None,
         fan_lockout_cooling_enabled=bool(_int_col(row, keys, "fan_lockout_cooling_enabled", 0)),
-        fan_lockout_cooling_trial_min=_int_col(row, keys, "fan_lockout_cooling_trial_min", 10),
+        fan_lockout_cooling_check_min=_int_col(row, keys, "fan_lockout_cooling_check_min", 10),
         fan_lockout_cooling_min_drop=float(row["fan_lockout_cooling_min_drop"])
         if "fan_lockout_cooling_min_drop" in keys
         and row["fan_lockout_cooling_min_drop"] is not None
         else 0.3,
-        fan_lockout_cooling_max_min=_int_col(row, keys, "fan_lockout_cooling_max_min", 20),
+        fan_lockout_cooling_trial_min=_int_col(row, keys, "fan_lockout_cooling_trial_min", 20),
         fan_lockout_cooling_backoff_min=_int_col(row, keys, "fan_lockout_cooling_backoff_min", 60),
         min_cycle_runtime_min=int(row["min_cycle_runtime_min"] or 0)
         if "min_cycle_runtime_min" in keys
@@ -1749,8 +1749,8 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             fan_circulation_min,fan_circulation_idle_min,fan_circulation_quiet_start,
             fan_circulation_quiet_end,fan_circulation_in_vacation,fan_on_mode,
             fan_entity_id,fan_humidity_entity_id,
-            fan_lockout_cooling_enabled,fan_lockout_cooling_trial_min,
-            fan_lockout_cooling_min_drop,fan_lockout_cooling_max_min,
+            fan_lockout_cooling_enabled,fan_lockout_cooling_check_min,
+            fan_lockout_cooling_min_drop,fan_lockout_cooling_trial_min,
             fan_lockout_cooling_backoff_min)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
                   ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -1797,9 +1797,9 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
              fan_entity_id=excluded.fan_entity_id,
              fan_humidity_entity_id=excluded.fan_humidity_entity_id,
              fan_lockout_cooling_enabled=excluded.fan_lockout_cooling_enabled,
-             fan_lockout_cooling_trial_min=excluded.fan_lockout_cooling_trial_min,
+             fan_lockout_cooling_check_min=excluded.fan_lockout_cooling_check_min,
              fan_lockout_cooling_min_drop=excluded.fan_lockout_cooling_min_drop,
-             fan_lockout_cooling_max_min=excluded.fan_lockout_cooling_max_min,
+             fan_lockout_cooling_trial_min=excluded.fan_lockout_cooling_trial_min,
              fan_lockout_cooling_backoff_min=excluded.fan_lockout_cooling_backoff_min
         """,
         (
@@ -1846,9 +1846,9 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             tc.fan_entity_id,
             tc.fan_humidity_entity_id,
             int(tc.fan_lockout_cooling_enabled),
-            tc.fan_lockout_cooling_trial_min,
+            tc.fan_lockout_cooling_check_min,
             tc.fan_lockout_cooling_min_drop,
-            tc.fan_lockout_cooling_max_min,
+            tc.fan_lockout_cooling_trial_min,
             tc.fan_lockout_cooling_backoff_min,
         ),
     )

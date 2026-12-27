@@ -531,9 +531,9 @@ THERMOSTAT_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         # fallback for the outdoor compressor lockout, tuned once per house.
         # Kept off MQTT with the rest of the equipment-protection cluster.
         "fan_lockout_cooling_enabled",
-        "fan_lockout_cooling_trial_min",
+        "fan_lockout_cooling_check_min",
         "fan_lockout_cooling_min_drop",
-        "fan_lockout_cooling_max_min",
+        "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
         # Identity / display label.
         "thermostat_entity_id",

@@ -157,16 +157,18 @@ export interface ThermostatConfig {
   // still type.
   // fan_lockout_cooling_enabled: run the blower alone when the lockout
   //   refuses a cooling cycle that rooms are calling for.
-  // fan_lockout_cooling_trial_min: when the run checks that the rooms cooled.
-  // fan_lockout_cooling_min_drop: how much the rooms must have dropped by
-  //   then. A temperature DELTA: °F from the API, display units in the form,
+  // fan_lockout_cooling_trial_min: the trial; the rooms must have dropped by
+  //   fan_lockout_cooling_min_drop by then, or the run ends.
+  // fan_lockout_cooling_check_min: after the trial, the rolling window the
+  //   rooms must keep dropping fan_lockout_cooling_min_drop over (no limit).
+  // fan_lockout_cooling_min_drop: A temperature DELTA: °F from the API, display units in the form,
   //   sent as typed (the backend's _delta_to_f converts).
-  // fan_lockout_cooling_max_min: the run's hard cap.
-  // fan_lockout_cooling_backoff_min: the wait after a run that did not cool.
+  // fan_lockout_cooling_backoff_min: the wait after a run that did not cool
+  //   or ended because a room warmed; fan runs only, never the AC.
   fan_lockout_cooling_enabled?: boolean;
-  fan_lockout_cooling_trial_min?: number;
+  fan_lockout_cooling_check_min?: number;
   fan_lockout_cooling_min_drop?: number;
-  fan_lockout_cooling_max_min?: number;
+  fan_lockout_cooling_trial_min?: number;
   fan_lockout_cooling_backoff_min?: number;
   // Short-cycle protection. 0 = disabled for either guard.
   // min_cycle_runtime_min: hold a cycle open at least this long before completing.

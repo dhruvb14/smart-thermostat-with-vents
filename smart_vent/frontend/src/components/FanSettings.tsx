@@ -29,12 +29,13 @@ import {
   FAN_LOCKOUT_BACKOFF_MAX_MIN,
   FAN_LOCKOUT_DEFAULT_BACKOFF_MIN,
   FAN_LOCKOUT_DEFAULT_MIN_DROP_F,
-  FAN_LOCKOUT_DEFAULT_RUN_MIN,
+  FAN_LOCKOUT_RISE_F,
   FAN_LOCKOUT_DEFAULT_TRIAL_MIN,
-  FAN_LOCKOUT_RUN_MAX_MIN,
-  FAN_LOCKOUT_RUN_MIN_MIN,
+  FAN_LOCKOUT_DEFAULT_CHECK_MIN,
   FAN_LOCKOUT_TRIAL_MAX_MIN,
   FAN_LOCKOUT_TRIAL_MIN_MIN,
+  FAN_LOCKOUT_CHECK_MAX_MIN,
+  FAN_LOCKOUT_CHECK_MIN_MIN,
   FAN_PURGE_MAX_MIN,
   fanFeatureOn,
 } from "../fan";
@@ -65,8 +66,8 @@ type MinutesField =
   | "fan_purge_cool_min"
   | "fan_circulation_min"
   | "fan_circulation_idle_min"
+  | "fan_lockout_cooling_check_min"
   | "fan_lockout_cooling_trial_min"
-  | "fan_lockout_cooling_max_min"
   | "fan_lockout_cooling_backoff_min";
 
 /** A cleared number input parses to NaN; show it as empty rather than "NaN". */
@@ -503,7 +504,7 @@ export default function FanSettings({
       <div style={ROW_STYLE}>
         <label style={FIELD_STYLE}>
           <span className="form-hint" style={{ display: "block" }}>
-            Check it is working after (min)
+            Give it this long to start cooling (min)
           </span>
           <input
             id={id("lockout-trial")}
@@ -518,7 +519,7 @@ export default function FanSettings({
         </label>
         <label style={FIELD_STYLE}>
           <span className="form-hint" style={{ display: "block" }}>
-            {`Rooms must have dropped by (${unitLabel})`}
+            {`Rooms must drop at least (${unitLabel})`}
           </span>
           <input
             id={id("lockout-drop")}
@@ -538,17 +539,17 @@ export default function FanSettings({
       <div style={ROW_STYLE}>
         <label style={FIELD_STYLE}>
           <span className="form-hint" style={{ display: "block" }}>
-            Run the fan for at most (min)
+            Then keep going while they drop that much every (min)
           </span>
           <input
-            id={id("lockout-max")}
+            id={id("lockout-check")}
             className="form-control"
             type="number"
-            min={FAN_LOCKOUT_RUN_MIN_MIN}
-            max={FAN_LOCKOUT_RUN_MAX_MIN}
+            min={FAN_LOCKOUT_CHECK_MIN_MIN}
+            max={FAN_LOCKOUT_CHECK_MAX_MIN}
             step={1}
             disabled={!lockoutFanOn}
-            {...minutes("fan_lockout_cooling_max_min", FAN_LOCKOUT_DEFAULT_RUN_MIN)}
+            {...minutes("fan_lockout_cooling_check_min", FAN_LOCKOUT_DEFAULT_CHECK_MIN)}
           />
         </label>
         <label style={FIELD_STYLE}>
@@ -573,9 +574,7 @@ export default function FanSettings({
         from the rest of the house and the ducts.
       </div>
       <MoreHint>
-        {
-          "After the check time the rooms that asked for cooling must have dropped by at least this much, and faster than they were dropping before; if not, the fan stops and waits before it tries again. The fan also stops when those rooms reach their target, when a cycle starts, or at the maximum length. Rooms already at their target are held closed the same way as above. Quiet hours do not apply: this runs in place of a cooling cycle. Each run's temperatures and rates are in the log."
-        }
+        {`The run gets the first time above to start cooling: by then the rooms that asked for cooling must have dropped by at least the amount shown, or the fan stops and waits before it tries again. A run that is cooling keeps going past that time, with no limit, for as long as the rooms drop that much over each rolling stretch of the second time; when they drop less, they have leveled out and the fan stops. It also stops at once when one of those rooms warms ${shown(toDisplayDelta(FAN_LOCKOUT_RISE_F))}${unitLabel} above the lowest it read (and then waits), when the rooms reach their target, or when it is warm enough outside for the AC again, so the AC can start straight away. Rooms already at their target are held closed the same way as above. Quiet hours do not apply: this runs in place of a cooling cycle. Each run's temperatures and rates are in the log.`}
         {lockoutSectionId && (
           <>
             {" "}
