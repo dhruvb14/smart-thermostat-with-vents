@@ -67,7 +67,8 @@ async def _run_started(client, fake_ha, tick, **config) -> None:
 async def _ended(client) -> str:
     rows = await _fan_rows(client)
     assert rows and rows[-1]["ended_at"] is not None, rows
-    return rows[-1]["end_reason"]
+    reason: str = rows[-1]["end_reason"]
+    return reason
 
 
 # ---------------------------------------------------------------------------
