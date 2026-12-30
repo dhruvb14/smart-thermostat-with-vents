@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     "aiohttp>=3.14.5",
     "aiosqlite>=0.22.1",
-    "apscheduler>=3.11.3",
+    "apscheduler>=3.11.4",
     "python-dotenv>=1.2.4",
     # MCP SDK v2: run the MCP conformance jobs after raising this floor.
     "mcp>=2.4.0",
