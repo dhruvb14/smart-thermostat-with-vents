@@ -87,7 +87,7 @@ class MqttConfig:
         return bool(self.host)
 
 
-def _supervisor_get(path: str) -> dict | None:
+def supervisor_get(path: str) -> dict | None:
     """Fetch one Supervisor REST endpoint; ``None`` on any failure.
 
     Never fatal — no Supervisor, a missing service, or a denied request all
@@ -118,7 +118,7 @@ def _supervisor_get(path: str) -> dict | None:
 
 def _supervisor_mqtt() -> dict | None:
     """Broker details from the Supervisor's built-in MQTT service, or ``None``."""
-    return _supervisor_get("/services/mqtt")
+    return supervisor_get("/services/mqtt")
 
 
 def _supervisor_slug() -> str:
@@ -129,7 +129,7 @@ def _supervisor_slug() -> str:
     Python — not via ``bashio`` in ``run.sh`` — because the shell route was
     observed returning nothing on a real HAOS install while this API worked.
     """
-    data = _supervisor_get("/addons/self/info")
+    data = supervisor_get("/addons/self/info")
     if not data:
         return ""
     return str(data.get("slug") or "")

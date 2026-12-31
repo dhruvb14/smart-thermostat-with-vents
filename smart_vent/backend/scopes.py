@@ -40,13 +40,19 @@ _DESTRUCTIVE_PATHS = frozenset(
 # Minting/revoking MCP credentials is itself a destructive-level operation, so a
 # lesser token cannot use these over MCP (a web admin always can).
 _DESTRUCTIVE_PREFIXES = ("/api/mcp/tokens",)
+# Writes only: switching the direct ports to HTTPS restarts the MCP server
+# itself and changes how every client connects (Issue #817), so it sits with
+# restart. Reading the setting stays a plain read.
+_DESTRUCTIVE_WRITE_PREFIXES = ("/api/settings/https",)
 
 
 def required_scope(method: str, path: str) -> str:
     """The minimum scope required to call ``method`` on ``path``."""
     if path in _DESTRUCTIVE_PATHS or path.startswith(_DESTRUCTIVE_PREFIXES):
         return DESTRUCTIVE
-    return READ if method.upper() in ("GET", "HEAD") else WRITE
+    if method.upper() in ("GET", "HEAD"):
+        return READ
+    return DESTRUCTIVE if path.startswith(_DESTRUCTIVE_WRITE_PREFIXES) else WRITE
 
 
 def scope_satisfies(granted: str, required: str) -> bool:

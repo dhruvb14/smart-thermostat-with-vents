@@ -56,6 +56,8 @@ describe("Settings page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listMcpTokens).mockResolvedValue([]);
+    // The HTTPS card (#817) has its own tests; keep it on its loading state here.
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise(() => {}));
     vi.mocked(api.downloadBackup).mockReturnValue(undefined);
     // The MQTT card polls on mount (#519). Default to "no broker configured",
     // which is what a stock install reports.

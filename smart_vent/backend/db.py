@@ -3918,6 +3918,16 @@ async def set_system_setting(conn: aiosqlite.Connection, key: str, value: str) -
     await conn.commit()
 
 
+async def set_system_settings(conn: aiosqlite.Connection, values: dict[str, str]) -> None:
+    """Write several ``system_settings`` keys in one transaction."""
+    await conn.executemany(
+        """INSERT INTO system_settings(key,value) VALUES(?,?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        list(values.items()),
+    )
+    await conn.commit()
+
+
 # ---------------------------------------------------------------------------
 # MCP bearer tokens (Issue #373)
 # ---------------------------------------------------------------------------

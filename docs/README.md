@@ -23,6 +23,7 @@ High-level guide to what Plenum does and how the pieces fit together. For instal
 - [Time zones](./time-zones.md) — every time is shown and entered in the house's zone; DST rules; the API's unchanged input semantics
 - [Backup & restore](./backup-restore.md) — download/upload the SQLite database
 - [Authentication & the trust model](./auth.md) — ingress trust, login on the direct ports, MCP bearer tokens, OIDC single sign-on
+- [HTTPS](./https.md) — serve the web UI and MCP ports over HTTPS with Home Assistant's Let's Encrypt certificate (or any other), with a 5-minute confirm-or-roll-back trial
 - [MCP server](./mcp.md) — Claude-callable tools over the add-on
 - [MQTT interface](./mqtt.md) — drive Plenum from Home Assistant automations, with controls exposed as native HA entities
 - **API Documentation** — Interactive Swagger UI available at `/api/docs`

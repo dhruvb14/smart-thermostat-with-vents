@@ -211,8 +211,9 @@ backwards-compatibility guarantee.
 
 - **Run the direct port behind TLS.** The session cookie is marked `Secure` only
   when the connection is TLS. Over plain HTTP it cannot be `Secure`, and you are
-  also sending credentials in the clear — put a TLS-terminating reverse proxy in
-  front, or just use ingress.
+  also sending credentials in the clear — turn on **Settings → HTTPS**
+  ([HTTPS](./https.md)), put a TLS-terminating reverse proxy in front, or just
+  use ingress.
 - **Reverse proxies.** The SPA sends an `X-Requested-With` header, so its REST
   requests clear the CSRF check via the exempt-header path and work even behind a
   proxy that rewrites `Host`. Two things still key on what the add-on sees on the

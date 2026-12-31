@@ -24,7 +24,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from .. import auth, db, demo_seed, oidc, schedule_rules, scopes, session, tz
+from .. import auth, db, demo_seed, oidc, schedule_rules, scopes, session, tls, tz
 from ..engine import room_manager
 from ..models import (
     VALID_CONTROL_METHODS,
@@ -36,6 +36,7 @@ from ..models import (
     Schedule,
     ThermostatConfig,
 )
+from ..mqtt import config as mqtt_config
 from ..mqtt.naming import sanitize as _sanitize_name
 from ..scheduler import VACATION_START_LOCKED, VacationConflict
 from ..sensor_kind import not_temperature
@@ -4647,6 +4648,111 @@ async def set_mqtt_enabled(request: web.Request) -> web.Response:
         request, "info", "system", f"MQTT bridge {state_str} via API", {"mqtt_enabled": enabled}
     )
     return json_response({"mqtt_enabled": enabled})
+
+
+# ---------------------------------------------------------------------------
+# HTTPS on the direct ports (Issue #817)
+# ---------------------------------------------------------------------------
+
+HTTPS_CONFIRM_NOT_SECURE = (
+    "Press Keep HTTPS from Plenum's HTTPS address itself; that is what proves HTTPS works."
+)
+HTTPS_NO_TRIAL = "No HTTPS trial is running."
+
+
+async def _https_status(request: web.Request) -> dict:
+    manager: tls.TlsManager = request.app["tls"]
+    status = manager.status()
+    supervisor = bool(os.environ.get("SUPERVISOR_TOKEN"))
+    # Host-port mappings only change when the add-on restarts, and the card
+    # polls this every few seconds during a trial, so ask the Supervisor once:
+    # once it has answered. A failed call is retried on the next read, so a
+    # blip cannot hide the HTTPS address until the next restart.
+    ports = manager.host_ports
+    if ports is None:
+        info = (
+            await asyncio.to_thread(mqtt_config.supervisor_get, "/addons/self/info")
+            if supervisor
+            else None
+        )
+        ports = tls.host_ports(
+            info,
+            int(os.environ.get("PORT", 8099)),
+            int(os.environ.get("MCP_PORT", 9099)),
+        )
+        if info is not None or not supervisor:
+            manager.host_ports = ports
+    web_port, mcp_port = ports
+    external = os.environ.get("PLENUM_EXTERNAL_URL", "").strip().lower()
+    status.update(
+        {
+            "supervisor": supervisor,
+            "web_host_port": web_port,
+            "mcp_host_port": mcp_port,
+            "request_secure": request.secure,
+            "external_url_insecure": status["enabled"] and external.startswith("http://"),
+        }
+    )
+    return status
+
+
+@docs(tags=["settings"], summary="Get the HTTPS setting for the web UI and MCP ports")
+@response_schema(schemas.HttpsStatusSchema)
+@routes.get("/api/settings/https")
+async def get_https_settings(request: web.Request) -> web.Response:
+    return json_response(await _https_status(request))
+
+
+@docs(tags=["settings"], summary="Turn HTTPS on (starts a 5-minute trial) or off")
+@request_schema(schemas.HttpsSettingsRequestSchema)
+@response_schema(schemas.HttpsStatusSchema)
+@routes.post("/api/settings/https")
+async def set_https_settings(request: web.Request) -> web.Response:
+    """Switch the web UI and MCP ports between HTTP and HTTPS together.
+
+    Turning HTTPS on checks the certificate first, then starts a trial: unless
+    ``/api/settings/https/confirm`` is called over HTTPS within the trial,
+    Plenum rolls back to HTTP. Turning it off is immediate.
+    """
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+        return error("enabled (true or false) is required")
+    manager: tls.TlsManager = request.app["tls"]
+    current = manager.status()
+    certfile = body.get("certfile", current["certfile"])
+    keyfile = body.get("keyfile", current["keyfile"])
+    if not isinstance(certfile, str) or not isinstance(keyfile, str):
+        return error(tls.ERROR_MESSAGES["path_invalid"])
+    certfile, keyfile = certfile.strip(), keyfile.strip()
+    try:
+        await manager.configure(body["enabled"], certfile, keyfile)
+    except tls.CertError as exc:
+        log.warning("HTTPS settings refused (%s)", exc.kind)
+        return error(exc.message)
+    if body["enabled"]:
+        await emit(
+            request,
+            "info",
+            "system",
+            "HTTPS turned on for the web UI and MCP ports; confirm within 5 minutes or it rolls back",
+            {"certfile": certfile, "keyfile": keyfile},
+        )
+    else:
+        await emit(request, "info", "system", "HTTPS turned off for the web UI and MCP ports")
+    return json_response(await _https_status(request))
+
+
+@docs(tags=["settings"], summary="Keep HTTPS: end the trial (must be called over HTTPS)")
+@response_schema(schemas.HttpsStatusSchema)
+@routes.post("/api/settings/https/confirm")
+async def confirm_https(request: web.Request) -> web.Response:
+    if not request.secure:
+        return error(HTTPS_CONFIRM_NOT_SECURE, status=409)
+    manager: tls.TlsManager = request.app["tls"]
+    if not await manager.confirm():
+        return error(HTTPS_NO_TRIAL, status=409)
+    await emit(request, "info", "system", "HTTPS confirmed; the web UI and MCP ports stay on HTTPS")
+    return json_response(await _https_status(request))
 
 
 @docs(tags=["settings"], summary="Get resolved MQTT configuration and connection state")

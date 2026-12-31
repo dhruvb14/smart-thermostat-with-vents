@@ -280,6 +280,47 @@ class SystemStatusSchema(Schema):
     require_auth = fields.Bool()
 
 
+class HttpsCertificateSchema(Schema):
+    subject = fields.Str()
+    names = fields.List(fields.Str())
+    not_after = fields.Str()
+    expired = fields.Bool()
+    expires_soon = fields.Bool()
+
+
+class HttpsStatusSchema(Schema):
+    """HTTPS on the direct ports (Issue #817).
+
+    ``enabled`` is the stored setting; ``serving_https`` is what the web UI and
+    MCP ports are speaking, or will be a moment after a change (the ports
+    restart just after the request that changed the setting is answered). ``trial_until`` is set while a five-minute
+    confirm-or-roll-back trial runs. The host ports come from the Supervisor
+    (null on Docker or when a port is not published).
+    """
+
+    enabled = fields.Bool()
+    serving_https = fields.Bool()
+    certfile = fields.Str()
+    keyfile = fields.Str()
+    default_certfile = fields.Str()
+    default_keyfile = fields.Str()
+    trial_until = fields.Str(allow_none=True)
+    trial_seconds = fields.Int()
+    last_error = fields.Str(allow_none=True)
+    certificate = fields.Nested(HttpsCertificateSchema, allow_none=True)
+    supervisor = fields.Bool()
+    web_host_port = fields.Int(allow_none=True)
+    mcp_host_port = fields.Int(allow_none=True)
+    request_secure = fields.Bool()
+    external_url_insecure = fields.Bool()
+
+
+class HttpsSettingsRequestSchema(Schema):
+    enabled = fields.Bool(required=True)
+    certfile = fields.Str()
+    keyfile = fields.Str()
+
+
 class MqttStatusSchema(Schema):
     """Resolved MQTT configuration + live connection state (Issue #519).
 

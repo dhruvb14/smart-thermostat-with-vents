@@ -2,6 +2,7 @@
 import { useRef, useState } from "react";
 import { downloadBackup, restoreBackup } from "../api";
 import { useAuth, useTimeZone } from "../contexts";
+import HttpsCard from "../components/HttpsCard";
 import McpServerCard from "../components/McpServerCard";
 import McpTokensCard from "../components/McpTokensCard";
 import MqttBridgeCard from "../components/MqttBridgeCard";
@@ -131,7 +132,7 @@ export default function Settings() {
           <div className="page-title">Settings</div>
           <div className="page-subtitle">
             Add-on administration — the house time zone, the MCP server, its access tokens, the MQTT
-            bridge, and database backup.
+            bridge, HTTPS, and database backup.
           </div>
         </div>
       </div>
@@ -146,6 +147,8 @@ export default function Settings() {
       {requireAuth && <McpTokensCard />}
 
       <MqttBridgeCard />
+
+      <HttpsCard />
 
       <BackupRestoreCard />
     </div>
