@@ -558,8 +558,11 @@ export function RoomParticipationChart({ entityId, range }: Props) {
         <Tooltip
           contentStyle={TOOLTIP_STYLE}
           formatter={(_v: unknown, _n: unknown, p: unknown) => {
-            const item = p as { payload?: { pct?: number; count?: number } };
-            return `${item.payload?.pct ?? 0}% (${item.payload?.count ?? 0} cycles)`;
+            // `p` is the hovered entry; its payload is a row of `series`, whose
+            // `pct` is always a number. `count` is the backend's
+            // participation_count, defaulted in case a row omits it.
+            const { pct, count } = (p as { payload: { pct: number; count?: number } }).payload;
+            return `${pct}% (${count ?? 0} cycles)`;
           }}
         />
         <Bar
@@ -671,8 +674,8 @@ export function HourHeatmapChart({ entityId, range }: Props) {
     return m;
   }, [data]);
 
+  // Only called when max > 0: an all-zero grid renders the empty state.
   const cellColor = (secs: number) => {
-    if (max === 0) return "var(--gray-100)";
     const t = Math.min(1, secs / max);
     const alpha = 0.08 + t * 0.92;
     return `rgba(139, 92, 246, ${alpha})`;

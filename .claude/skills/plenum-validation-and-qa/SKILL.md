@@ -48,14 +48,14 @@ Backend — needs Python **3.12+** (`requires-python = ">=3.12"` in `smart_vent/
 cd smart_vent
 python -m pytest backend/tests/ -v            # full suite (what lint.yml runs)
 # Executed 2026-07-04 (v0.22.1): 918 passed in ~83 s, coverage 93.64% (gate 92.5%)
-# — gate has since ratcheted to 96.7%, see §6; re-verify the pass count/timing
+# — gate is now 100% (Issue #821), see §6; re-verify the pass count/timing
 # before citing them as current.
 ```
 
 **TRAP — partial runs need `--no-cov`.** `pyproject.toml` sets
 `addopts = "--cov=backend --cov-report=term-missing"` and
-`fail_under = 96.7`, so a file-scoped run reports ~0–1% coverage and exits
-nonzero *even when every test passes* ("FAIL Required test coverage of 96.7%
+`fail_under = 100`, so a file-scoped run reports ~0–1% coverage and exits
+nonzero *even when every test passes* ("FAIL Required test coverage of 100%
 not reached" — reproduced 2026-09-01: `test_units.py` alone gives "24 passed"
 but "Total coverage: 0.23%"). Always:
 
@@ -279,19 +279,23 @@ documentation-only; handlers still validate `await request.json()` themselves.
 
 ## 6. Acceptance thresholds — ratchet-only discipline
 
-Verified in-repo 2026-09-01 (v0.35.0; CLAUDE.md matches):
+Verified in-repo 2026-12-31 (Issue #821; CLAUDE.md matches):
 
 | Gate | Value | Where |
 |---|---|---|
-| Backend coverage | `fail_under = 96.7` | `smart_vent/pyproject.toml` `[tool.coverage.report]` |
-| Frontend coverage | lines 94.2, functions 91.3, branches 79.9, statements 92.0 | `smart_vent/frontend/vite.config.ts` `test.coverage.thresholds` (comment notes they're calibrated for Vitest 4's v8 AST-aware remapping) |
+| Backend coverage | `fail_under = 100` (branch on) + `STATEMENT_FLOOR`/`BRANCH_FLOOR = 100.0` | `smart_vent/pyproject.toml` `[tool.coverage.report]`, `.github/workflows/lint.yml` |
+| Frontend coverage | 100 lines, functions, branches, statements; `include: src/**/*.{ts,tsx}` | `smart_vent/frontend/vite.config.ts` `test.coverage` |
+| Gates and exclusions pinned | any loosened gate, widened omit/exclude, or ignore comment fails | `smart_vent/backend/tests/test_coverage_gates.py` (Issue #821) |
 | Golden pixel diff | `maxDiffPixels: 100` global | `e2e/playwright.config.ts` `expect.toHaveScreenshot` |
 | Golden pixel diff, high-DPI/native-widget specs | `maxDiffPixels: 800` | Per-spec override — `e2e/tests/metrics.spec.ts` (high-DPI mobile `deviceScaleFactor: 3` amplifies native `<input type="date">` jitter ~9×) is the original case; the same override is now also used for several delete/revoke confirmation-modal screenshots (`thermostats.spec.ts`, `schedules.spec.ts`, `rooms.spec.ts`, `logs.spec.ts`, `auth.spec.ts`) |
 
 Rules of the house:
-- **Coverage thresholds only go up.** Never lower a gate to make a PR pass;
-  add tests. If a legitimate architectural change strands coverage, raising it
-  back is part of the same PR's evidence.
+- **Coverage stays at 100% (Issue #821).** Never lower a gate or add an
+  ignore comment to make a PR pass. Every new line and branch gets a test that
+  asserts behaviour (another reviewer audits tests for no-ops); code that
+  cannot run is removed or restructured, with the reason in the PR. Run the
+  whole suite twice before pushing a coverage change: a line that is covered
+  only incidentally (by a race or a leftover mock) can drop out of one run.
 - **Goldens are reviewed like code.** Every changed PNG in a PR diff gets
   eyeballed — the auto-commit bot regenerates them, it does not approve them
   (bot mechanics → `plenum-ci-and-release`).
@@ -341,7 +345,7 @@ Rules of the house:
    (`TestToF` style) for pure functions.
 2. Run scoped: `cd smart_vent && python -m pytest backend/tests/test_<topic>.py --no-cov -q` (venv active; setup → `plenum-build-and-env`).
 3. Before pushing, run the full suite *with* coverage (drop `--no-cov`) —
-   the 96.7% gate is on the whole run.
+   the 100% gate (Issue #821) is on the whole run.
 4. New test-only dependency? Add to `[project.optional-dependencies] dev` in
    `smart_vent/pyproject.toml` (CI installs `pip install ".[dev]"`). Never PyYAML.
 

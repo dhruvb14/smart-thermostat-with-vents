@@ -313,10 +313,14 @@ function SettingsDropdown() {
     setConfirm("devmode");
   };
 
-  const handleConfirm = () => {
-    if (confirm === "system") toggle();
-    else if (confirm === "devmode") toggleDevMode();
+  const confirmSystem = () => {
     setConfirm(null);
+    toggle();
+  };
+
+  const confirmDevMode = () => {
+    setConfirm(null);
+    toggleDevMode();
   };
 
   const handleCancel = () => setConfirm(null);
@@ -402,7 +406,7 @@ function SettingsDropdown() {
               <button className="btn btn-secondary" onClick={handleCancel}>
                 Cancel
               </button>
-              <button className="btn btn-primary" onClick={handleConfirm}>
+              <button className="btn btn-primary" onClick={confirmSystem}>
                 Confirm
               </button>
             </div>
@@ -426,7 +430,7 @@ function SettingsDropdown() {
               <button className="btn btn-secondary" onClick={handleCancel}>
                 Cancel
               </button>
-              <button className="btn btn-primary" onClick={handleConfirm}>
+              <button className="btn btn-primary" onClick={confirmDevMode}>
                 Confirm
               </button>
             </div>

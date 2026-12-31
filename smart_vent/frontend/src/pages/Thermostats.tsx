@@ -656,7 +656,10 @@ function ThermostatCard({
             <span className="font-mono text-muted" style={{ fontSize: ".78rem" }}>
               {/* Break a long entity id after a "." or "_" on narrow phones,
                   never in the middle of a word. */}
-              {(config.thermostat_entity_id.match(/[^._]+[._]?|[._]/g) ?? []).map((part, i) => (
+              {Array.from(
+                config.thermostat_entity_id.matchAll(/[^._]+[._]?|[._]/g),
+                (m) => m[0]
+              ).map((part, i) => (
                 <Fragment key={i}>
                   {i > 0 && <wbr />}
                   {part}
@@ -1163,7 +1166,7 @@ function ThermostatCard({
                 <input
                   id={`thermo-${config.thermostat_entity_id}-vacation-safety`}
                   type="checkbox"
-                  checked={form.vacation_safety_cycles ?? true}
+                  checked={form.vacation_safety_cycles}
                   disabled={form.vacation_hvac_mode === "range"}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, vacation_safety_cycles: e.target.checked }))

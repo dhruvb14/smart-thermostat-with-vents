@@ -212,8 +212,16 @@ Every time the UI shows or accepts is in the **house's** zone (add-on `timezone`
 ```bash
 cd smart_vent && python -m pytest backend/tests/ -v
 ```
-Coverage threshold: **99.9%** (`pyproject.toml` `fail_under = 99.9`). Subset runs
-need `--no-cov` or the gate fails the partial run.
+Coverage threshold: **100%, no tolerance** (Issue #821): `pyproject.toml`
+`fail_under = 100` with branch coverage on, plus 100.0 statement and branch floors
+in `lint.yml`. Subset runs need `--no-cov` or the gate fails the partial run.
+One uncovered statement or branch fails CI. Close a gap with a test that asserts
+behaviour (a returned value, a stored row, a logged message, a call's arguments),
+never one that merely executes the line; if the code cannot run, remove or
+restructure it and say why in the PR. No `# pragma: no cover`:
+`tests/test_coverage_gates.py` fails on one (the single allow-listed exception
+is the `TYPE_CHECKING` import in `engine/fan_controller.py`) and on any loosened
+gate.
 
 **Test patterns:**
 - Unit tests for pure helpers: `tests/test_units.py` (TestToF, TestDeltaToF, TestFromF, TestFromFDelta)
@@ -230,7 +238,11 @@ need `--no-cov` or the gate fails the partial run.
 cd smart_vent/frontend && npx vitest run
 npx vitest run --coverage   # also checks thresholds
 ```
-Coverage thresholds (in `vite.config.ts`): lines 94.2, functions 91.3, branches 79.9, statements 92.0.
+Coverage thresholds (in `vite.config.ts`): **100** lines, functions, branches and statements,
+no tolerance (Issue #821). `coverage.include` is `src/**/*.{ts,tsx}`, so a source
+file no test imports still counts (it reports 0%). Same rules as the backend: no
+`istanbul`/`v8`/`c8 ignore` comments (`test_coverage_gates.py` scans `src/`), and a
+gap is closed by a behavioural test or by removing code that cannot run.
 
 **Test patterns:**
 - Celsius mode: wrap with `<UnitContext.Provider value={buildUnitContext("C")}>`
@@ -395,6 +407,8 @@ Rules of the road:
   `apk upgrade` is re-served from cache and upgrades nothing), a dependency
   bump, or deleting an unused base-image binary. `.trivyignore` is the last
   resort and wants a comment saying why.
+
+**Nightly Home Assistant OS test (`.github/workflows/haos-nightly.yml`, #820).** The only test that runs Plenum under a real Supervisor. The `Home Assistant OS` job boots the current stable HAOS image in QEMU/KVM on the runner, onboards it, adds this repository to the add-on store, installs **Plenum (Beta)** (so it tests the beta image `beta.yml` last published from `main`, never a PR's code), and checks the store, the Supervisor log, `ingress_port`, the published ports, the `/ssl` mount and HTTPS through the sidebar panel (`e2e/scripts/haos.py`, `e2e/haos/haos.spec.ts`). It runs nightly, on dispatch, and on PRs that touch its own files; it is never a required check. A failed run on `main` opens or comments on one `haos-nightly` issue when code outside the docs-only paths changed since the previous run, or the previous run passed; a pass closes it. The README's "Integration tests" badge is this workflow on `main`. Logs and traces are in the run's `haos-logs` artifact.
 
 **CLA (`.github/workflows/cla.yml`).** Plenum is dual-licensed (AGPL-3.0-or-later publicly, commercial licenses on request — README "Commercial licensing"), so fork PRs must carry a signed `CLA.md` before merge; the `CLA` check collects signatures on the `cla-signatures` branch. It runs only for fork PRs, from the base branch via `pull_request_target`, so it must never check out PR code. Since 2026-12-02 GitHub blocks `pull_request_target` in public repos unless an **Actions policy** (repo Settings → Actions → Policies) allows it; without one every PR shows a "Startup failure" CLA Assistant run, same-repo PRs included, because the trigger is refused before the job-level `if:` is read. Scope that policy to `.github/workflows/cla.yml` only. Contributor-facing instructions live in `CONTRIBUTING.md`.
 

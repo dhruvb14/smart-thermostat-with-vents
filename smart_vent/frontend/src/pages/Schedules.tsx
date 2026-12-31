@@ -587,9 +587,7 @@ function RoomSchedules({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded]);
 
-  const del = async () => {
-    if (!confirmDelete) return;
-    const s = confirmDelete;
+  const del = async (s: Schedule) => {
     setConfirmDelete(null);
     await deleteSchedule(room.id, s.id);
     load();
@@ -900,7 +898,7 @@ function RoomSchedules({
           title="Delete schedule?"
           message="Delete this schedule? This cannot be undone."
           confirmLabel="Delete"
-          onConfirm={() => void del()}
+          onConfirm={() => void del(confirmDelete)}
           onCancel={() => setConfirmDelete(null)}
         />
       )}

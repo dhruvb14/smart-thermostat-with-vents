@@ -19,7 +19,7 @@ import { loginErrorMessage } from "./loginError";
  */
 
 function initialLoginError(): string | null {
-  return typeof window === "undefined" ? null : loginErrorMessage(window.location.search);
+  return loginErrorMessage(window.location.search);
 }
 
 export default function Login({

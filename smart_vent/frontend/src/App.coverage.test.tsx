@@ -278,6 +278,20 @@ describe("AppRoot house time zone (Issue #729)", () => {
     await waitFor(() => expect(card).toHaveTextContent(/missing or invalid/));
   });
 
+  it("treats a zone sent without the fallback flag as the configured zone", async () => {
+    // `timezone_fallback` is optional in AppSettings; absent means the
+    // add-on's own option was used, so no "missing or invalid" warning.
+    vi.mocked(api.getSettings).mockResolvedValue({
+      ...settings(),
+      timezone: "America/Chicago",
+    });
+    renderApp();
+    const card = await openSettings();
+    await waitFor(() => expect(card).toHaveTextContent("America/Chicago"));
+    expect(card).toHaveTextContent(/currently C[SD]T/);
+    expect(card).not.toHaveTextContent(/missing or invalid/);
+  });
+
   it("says the zone is unavailable when an older backend omits it", async () => {
     renderApp();
     const card = await openSettings();
