@@ -95,6 +95,7 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Time zones](./docs/time-zones.md) — every time is shown and entered in the house's zone
 - [Backup & restore](./docs/backup-restore.md)
 - [Authentication & trust model](./docs/auth.md) — ingress vs. direct-port trust, HA login, OIDC single sign-on, MCP token scopes
+- [HTTPS](./docs/https.md) — serve the web UI and MCP ports with Home Assistant's Let's Encrypt certificate
 - [MCP server](./docs/mcp.md) — Claude-callable tools
 - [MQTT interface](./docs/mqtt.md) — control Plenum from Home Assistant automations
 - **API Documentation** — Interactive Swagger UI available at `/api/docs`
@@ -191,6 +192,8 @@ docker run -d \
 > - A malformed value (anything other than `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, or unset) makes the container **refuse to start** — a typo in an authentication toggle fails loudly instead of silently leaving the ports open.
 
 Open `http://localhost:8099` in your browser. See [`docs/auth.md`](docs/auth.md) for the full trust model, including how ingress requests are told apart from direct-port ones.
+
+To serve the web UI and MCP ports over HTTPS, mount your certificate folder into the container (for example `-v /etc/letsencrypt/live/example.com:/ssl:ro`) and turn on **Settings → HTTPS**. On HAOS the add-on already reads Home Assistant's `/ssl` folder, where the Let's Encrypt add-on writes. See [`docs/https.md`](docs/https.md).
 
 ### Option C — Local development
 

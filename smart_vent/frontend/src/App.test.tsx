@@ -30,6 +30,7 @@ describe("App Root", () => {
       eco_suspend: {},
     });
     // The Settings page's MQTT card polls this on mount (#519).
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise(() => {}));
     vi.mocked(api.getMqttStatus).mockResolvedValue({
       enabled: false,
       configured: false,
