@@ -11,10 +11,10 @@ requires-python = ">=3.12"
 dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     "aiohttp>=3.14.5",
     "aiosqlite>=0.22.1",
-    "apscheduler>=3.11.3",
-    "python-dotenv>=1.2.4",
+    "apscheduler>=3.11.4",
+    "python-dotenv>=1.2.5",
     # MCP SDK v2: run the MCP conformance jobs after raising this floor.
-    "mcp>=2.4.0",
+    "mcp>=2.4.1",
     "uvicorn>=0.58.0",
     "python-dateutil>=2.9.0.post0",
     "uvloop>=0.24.0; sys_platform != 'win32'",
@@ -32,7 +32,7 @@ dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     # the maintained successor to the deprecated authlib.jose submodule — does the
     # ID-token (JWT/JWKS) signature + claims validation. See backend/oidc.py;
     # backend/tests/test_oidc.py is the suite to run when bumping either floor.
-    "authlib>=1.9.12",
+    "authlib>=1.10.0",
     "joserfc>=1.8.0",
     # MQTT interface for HA automations (#519). asyncio-native wrapper over
     # paho-mqtt; only backend/mqtt/client.py imports it, so the bridge logic
@@ -46,7 +46,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=4.1.0",
-    # A new ruff release may add lint/format rules; CI runs whatever this floor
+    # Each new ruff release may add lint/format rules; CI runs whatever this floor
     # resolves to, so run `ruff check` + `ruff format --check` whenever you raise it.
     "ruff>=0.17.8",
     # CI also resolves the newest mypy, so a new release can add errors with no
