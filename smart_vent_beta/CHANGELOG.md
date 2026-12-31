@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.45.0-beta.13 — building toward v0.45.0
+## 0.45.0-beta.14 — building toward v0.45.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -20,3 +20,4 @@
 - Run the fan in place of cooling when the outdoor lockout blocks the AC ([#807](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/807))
 - chore(deps): consolidate 7 Dependabot updates ([#816](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/816))
 - Serve the web UI and MCP ports over HTTPS with Home Assistant's certificate ([#818](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/818))
+- Add a nightly test of Plenum (Beta) in a real Home Assistant OS VM ([#822](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/822))

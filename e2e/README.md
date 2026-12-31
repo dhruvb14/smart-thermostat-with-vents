@@ -27,6 +27,8 @@ session cookie (`e2e/auth-cookie.ts`) rather than logging in through a real Supe
 owns the `login-*`, `settings-menu-auth-*`, and `mcp-tokens-card-*` goldens — the F/C legs
 above grep those specs out.
 
+**Nightly Home Assistant OS test.** `e2e/haos/` is a separate Playwright project, kept out of `tests/` so the visual legs never run it. `.github/workflows/haos-nightly.yml` boots a real HAOS VM, and `scripts/haos.py` onboards it, installs Plenum (Beta) from the add-on store and the SSH add-on, and writes the state file (`HAOS_STATE`) the spec reads: the address Home Assistant answered on (the VM's port 80, which new installs use since 2026.8, forwarded to 8080; or 8123), the add-on slug and the HA login tokens. The spec opens Plenum from the sidebar panel and checks the HTTPS card against a self-signed certificate in `/ssl`. It takes no screenshots and needs the VM, so it runs only in that workflow (`npx playwright test -c haos/playwright.config.ts`).
+
 ---
 
 ## How it works
