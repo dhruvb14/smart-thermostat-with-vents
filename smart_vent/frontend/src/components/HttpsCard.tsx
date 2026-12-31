@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { confirmHttps, getHttpsStatus, isIngress, setHttps, type HttpsStatus } from "../api";
 import { Frozen } from "../ci";
 import { formatCountdown } from "../countdown";
@@ -50,6 +50,12 @@ export default function HttpsCard() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [unreachable, setUnreachable] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  // Bumped when the answer to Turn on, Turn off, Switch or Keep HTTPS lands. A
+  // trial poll sent before that answers for the old state, so it is dropped.
+  // The poll effect's cleanup flag alone does not cover this: React runs that
+  // cleanup after the re-render, and an answer arriving in between used to
+  // put a finished trial back on screen.
+  const actionCount = useRef(0);
 
   const adopt = (s: HttpsStatus) => {
     setStatus(s);
@@ -86,14 +92,16 @@ export default function HttpsCard() {
     let cancelled = false;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     const poll = setInterval(() => {
+      const sentAfter = actionCount.current;
+      const stale = () => cancelled || actionCount.current !== sentAfter;
       getHttpsStatus()
         .then((s) => {
-          if (cancelled) return;
+          if (stale()) return;
           setUnreachable(false);
           setStatus(s);
         })
         .catch(() => {
-          if (!cancelled) setUnreachable(true);
+          if (!stale()) setUnreachable(true);
         });
     }, TRIAL_POLL_MS);
     return () => {
@@ -108,6 +116,7 @@ export default function HttpsCard() {
     setMessage(null);
     try {
       const s = await setHttps(enabled, certfile, keyfile);
+      actionCount.current += 1;
       adopt(s);
       setLoadFailed(false);
       setUnreachable(false);
@@ -123,7 +132,9 @@ export default function HttpsCard() {
     setSaving(true);
     setMessage(null);
     try {
-      adopt(await confirmHttps());
+      const s = await confirmHttps();
+      actionCount.current += 1;
+      adopt(s);
       setMessage({ ok: true, msg: "HTTPS kept" });
     } catch (err) {
       setMessage({ ok: false, msg: (err as Error).message });

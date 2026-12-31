@@ -28,13 +28,22 @@ const status = (over: Partial<api.HttpsStatus> = {}): api.HttpsStatus => ({
 
 const renderCard = async (over: Partial<api.HttpsStatus> = {}) => {
   vi.mocked(api.getHttpsStatus).mockResolvedValue(status(over));
-  const view = render(
-    <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
-      <HttpsCard />
-    </TimeZoneContext.Provider>
-  );
+  let view: ReturnType<typeof render> | undefined;
+  // Render inside an async act() so the load's answer, the render it causes
+  // and that render's effects all run before the test goes on. Waiting for the
+  // inputs alone is not enough: the DOM can show them while React has not yet
+  // run the effect that starts the trial poll, and a test that then advances
+  // the fake clock moves it past a timer that does not exist yet, so the poll
+  // it waits for never comes (about 1 run in 3 under load).
+  await act(async () => {
+    view = render(
+      <TimeZoneContext.Provider value={buildTimeZoneContext("America/New_York")}>
+        <HttpsCard />
+      </TimeZoneContext.Provider>
+    );
+  });
   await screen.findByLabelText("Certificate file");
-  return view;
+  return view!;
 };
 
 describe("httpsAddress", () => {
@@ -267,6 +276,24 @@ describe("HttpsCard", () => {
     }
   });
 
+  it("says during a trial that there is no HTTPS address to open", async () => {
+    const original = api.isIngress;
+    Object.defineProperty(api, "isIngress", { value: true, configurable: true });
+    try {
+      await renderCard({
+        enabled: true,
+        web_host_port: null,
+        trial_until: "2099-01-01T12:05:00+00:00",
+      });
+      expect(screen.getByTestId("https-trial")).toHaveTextContent(
+        "The web UI port is not published, so there is no HTTPS address to open."
+      );
+      expect(screen.queryByRole("link")).toBeNull();
+    } finally {
+      Object.defineProperty(api, "isIngress", { value: original, configurable: true });
+    }
+  });
+
   it("does not warn in the dialog when the HTTPS address is known", async () => {
     await renderCard({ web_host_port: 18099 });
     fireEvent.click(screen.getByRole("button", { name: "Turn on HTTPS" }));
@@ -395,6 +422,40 @@ describe("HttpsCard", () => {
     expect(await screen.findByText("HTTPS kept")).toBeInTheDocument();
     // The stale answer, still on trial, must not reopen the trial panel.
     await act(async () => {
+      answer(
+        status({
+          enabled: true,
+          serving_https: true,
+          trial_until: "2099-01-01T12:05:00+00:00",
+          request_secure: true,
+        })
+      );
+    });
+    expect(screen.queryByTestId("https-trial")).toBeNull();
+    expect(screen.getByText("Serving HTTPS")).toBeInTheDocument();
+  });
+
+  it("drops a poll that answers in the same moment as Keep HTTPS", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCard({
+      enabled: true,
+      serving_https: true,
+      trial_until: "2099-01-01T12:05:00+00:00",
+      request_secure: true,
+    });
+    let answer: (s: api.HttpsStatus) => void = () => {};
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise((r) => (answer = r)));
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+    });
+    expect(api.getHttpsStatus).toHaveBeenCalledTimes(2);
+    let kept: (s: api.HttpsStatus) => void = () => {};
+    vi.mocked(api.confirmHttps).mockReturnValue(new Promise((r) => (kept = r)));
+    fireEvent.click(screen.getByRole("button", { name: "Keep HTTPS" }));
+    // Both answers land before React has re-rendered, so the trial poll's
+    // effect is still the trial's one and has not been cleaned up yet.
+    await act(async () => {
+      kept(status({ enabled: true, serving_https: true, request_secure: true }));
       answer(
         status({
           enabled: true,
