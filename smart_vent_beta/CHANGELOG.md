@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.45.0-beta.15 — building toward v0.45.0
+## 0.45.0-beta.16 — building toward v0.45.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -22,3 +22,4 @@
 - Serve the web UI and MCP ports over HTTPS with Home Assistant's certificate ([#818](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/818))
 - Add a nightly test of Plenum (Beta) in a real Home Assistant OS VM ([#822](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/822))
 - Hold backend and frontend test coverage at 100% with zero tolerance ([#823](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/823))
+- chore(deps): bump the npm_and_yarn group across 1 directory with 2 updates ([#824](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/824))
