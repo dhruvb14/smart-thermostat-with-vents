@@ -234,7 +234,7 @@ class TestConfigure:
         before = tz.now_utc()
         await manager.configure(True, cert, key)
         apply.assert_awaited_once()
-        assert isinstance(apply.await_args.args[0], ssl.SSLContext)
+        assert isinstance(apply.await_args_list[-1].args[0], ssl.SSLContext)
         stored = await _settings(conn)
         assert stored[tls.KEY_ENABLED] == "1"
         until = manager._state.trial_until
@@ -345,7 +345,7 @@ class TestTick:
         apply.reset_mock()
         await manager.tick()
         apply.assert_awaited_once_with(None)
-        assert log_event.await_args.args[0] == "warning"
+        assert log_event.await_args_list[-1].args[0] == "warning"
         stored = await _settings(conn)
         assert stored[tls.KEY_ENABLED] == "0"
         assert stored[tls.KEY_LAST_ERROR] == "trial_expired"
@@ -371,7 +371,7 @@ class TestTick:
         os.utime(cert, ns=(1, 1))  # make sure the signature changes
         await manager.tick()
         assert manager._ctx is live  # same object, new chain
-        assert log_event.await_args.args[0] == "info"
+        assert log_event.await_args_list[-1].args[0] == "info"
         apply.assert_awaited_once()  # only the original turn-on
         assert manager.status()["certificate"]["subject"] == "renewed.example.test"
 
@@ -383,7 +383,7 @@ class TestTick:
         await manager.confirm()
         Path(cert).write_text("half-written")
         await manager.tick()
-        assert log_event.await_args.args[0] == "warning"
+        assert log_event.await_args_list[-1].args[0] == "warning"
         assert manager.serving_https is True
         log_event.reset_mock()
         await manager.tick()  # same broken files: no repeat warning
