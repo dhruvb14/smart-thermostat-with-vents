@@ -835,6 +835,9 @@ export interface HttpsCertificate {
   names: string[];
   /** ISO-8601 instant the certificate expires. */
   not_after: string;
+  /** Already past `not_after`. */
+  expired: boolean;
+  /** Expires within 14 days (false once expired). */
   expires_soon: boolean;
 }
 /**

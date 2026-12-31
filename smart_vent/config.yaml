@@ -24,7 +24,7 @@ ports:
   9099/tcp: null
 ports_description:
   8099/tcp: "Web UI — leave blank to disable direct access, set a port to expose it on the host"
-  9099/tcp: "MCP server (Model Context Protocol) — leave blank to disable, set a port to expose it on the host, then attach an MCP client at http://<host>:<port>/mcp. Also turn the MCP server on in Plenum's settings (it returns 503 until enabled)."
+  9099/tcp: "MCP server (Model Context Protocol) — leave blank to disable, set a port to expose it on the host, then attach an MCP client at http://<host>:<port>/mcp, or https://<host>:<port>/mcp once HTTPS is on in Plenum's settings. Also turn the MCP server on in Plenum's settings (it returns 503 until enabled)."
 options:
   ha_url: ""
   ha_token: ""

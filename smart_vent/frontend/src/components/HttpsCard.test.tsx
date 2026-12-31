@@ -236,7 +236,41 @@ describe("HttpsCard", () => {
       target: { value: "/share/k.pem" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Switch to these files" }));
-    expect(screen.getByText("Turn on HTTPS?")).toBeInTheDocument();
+    expect(screen.getByText("Switch to these files?")).toBeInTheDocument();
+    expect(screen.queryByText("Turn on HTTPS?")).toBeNull();
+    expect(
+      screen.getByText(
+        "Plenum restarts the web UI port and the MCP server port with the certificate in these files. Anything connected to either port is disconnected."
+      )
+    ).toBeInTheDocument();
+    vi.mocked(api.setHttps).mockResolvedValue(
+      status({ enabled: true, keyfile: "/share/k.pem", trial_until: "2099-01-01T12:05:00+00:00" })
+    );
+    const buttons = screen.getAllByRole("button", { name: "Switch to these files" });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() =>
+      expect(api.setHttps).toHaveBeenCalledWith(true, "/ssl/fullchain.pem", "/share/k.pem")
+    );
+  });
+
+  it("warns in the dialog when there will be no HTTPS address to open", async () => {
+    const original = api.isIngress;
+    Object.defineProperty(api, "isIngress", { value: true, configurable: true });
+    try {
+      await renderCard({ web_host_port: null });
+      fireEvent.click(screen.getByRole("button", { name: "Turn on HTTPS" }));
+      expect(screen.getByTestId("https-confirm-no-address")).toHaveTextContent(
+        "The web UI port (8099/tcp) is not published, so there will be no HTTPS address to open"
+      );
+    } finally {
+      Object.defineProperty(api, "isIngress", { value: original, configurable: true });
+    }
+  });
+
+  it("does not warn in the dialog when the HTTPS address is known", async () => {
+    await renderCard({ web_host_port: 18099 });
+    fireEvent.click(screen.getByRole("button", { name: "Turn on HTTPS" }));
+    expect(screen.queryByTestId("https-confirm-no-address")).toBeNull();
   });
 
   it("offers Save paths when paths change while off", async () => {
@@ -259,6 +293,7 @@ describe("HttpsCard", () => {
         subject: "plenum.example.test",
         names: ["*.example.test"],
         not_after: "2099-02-01T00:00:00+00:00",
+        expired: false,
         expires_soon: true,
       },
     });
@@ -278,6 +313,7 @@ describe("HttpsCard", () => {
         subject: "*.example.test",
         names: ["*.example.test"],
         not_after: "2099-02-01T00:00:00+00:00",
+        expired: false,
         expires_soon: false,
       },
     });
@@ -294,10 +330,108 @@ describe("HttpsCard", () => {
         subject: "only-cn.example.test",
         names: [],
         not_after: "2099-02-01T00:00:00+00:00",
+        expired: false,
         expires_soon: false,
       },
     });
     expect(screen.getByTestId("https-certificate")).toHaveTextContent("only-cn.example.test");
+  });
+
+  it("says when the certificate has already expired", async () => {
+    await renderCard({
+      certificate: {
+        subject: "plenum.example.test",
+        names: ["plenum.example.test"],
+        not_after: "2020-02-01T00:00:00+00:00",
+        expired: true,
+        expires_soon: false,
+      },
+    });
+    expect(screen.getByTestId("https-certificate")).toHaveTextContent(
+      "Found a certificate at this path for plenum.example.test, expired"
+    );
+    expect(
+      screen.getByText(
+        "This certificate has expired. Browsers and MCP clients refuse it until it is renewed."
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/expires within 14 days/)).toBeNull();
+  });
+
+  it("leaves out the names when the certificate has none", async () => {
+    await renderCard({
+      certificate: {
+        subject: "",
+        names: [],
+        not_after: "2099-02-01T00:00:00+00:00",
+        expired: false,
+        expires_soon: false,
+      },
+    });
+    const text = screen.getByTestId("https-certificate").textContent ?? "";
+    expect(text.startsWith("Found a certificate at this path, expires")).toBe(true);
+    expect(text).not.toContain(" for ");
+  });
+
+  it("drops a poll that answers after the trial ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCard({
+      enabled: true,
+      serving_https: true,
+      trial_until: "2099-01-01T12:05:00+00:00",
+      request_secure: true,
+    });
+    // A poll goes out and is still in flight ...
+    let answer: (s: api.HttpsStatus) => void = () => {};
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise((r) => (answer = r)));
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+    });
+    // ... when Keep HTTPS ends the trial.
+    vi.mocked(api.confirmHttps).mockResolvedValue(
+      status({ enabled: true, serving_https: true, request_secure: true })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Keep HTTPS" }));
+    expect(await screen.findByText("HTTPS kept")).toBeInTheDocument();
+    // The stale answer, still on trial, must not reopen the trial panel.
+    await act(async () => {
+      answer(
+        status({
+          enabled: true,
+          serving_https: true,
+          trial_until: "2099-01-01T12:05:00+00:00",
+          request_secure: true,
+        })
+      );
+    });
+    expect(screen.queryByTestId("https-trial")).toBeNull();
+    expect(screen.getByText("Serving HTTPS")).toBeInTheDocument();
+  });
+
+  it("drops a failed poll that answers after the trial ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCard({ enabled: true, trial_until: "2099-01-01T12:05:00+00:00" });
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise((_r, j) => (fail = j)));
+    await act(async () => {
+      vi.advanceTimersByTime(5100);
+    });
+    // The trial ends with the poll still out, and a new one starts.
+    vi.mocked(api.setHttps).mockResolvedValue(status());
+    fireEvent.click(screen.getByRole("button", { name: "Turn off HTTPS" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    vi.mocked(api.setHttps).mockResolvedValue(
+      status({ enabled: true, trial_until: "2099-01-01T13:05:00+00:00" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Turn on HTTPS" }));
+    const buttons = screen.getAllByRole("button", { name: "Turn on HTTPS" });
+    fireEvent.click(buttons[buttons.length - 1]);
+    expect(await screen.findByTestId("https-trial")).toBeInTheDocument();
+    // The old poll's failure says nothing about the new trial.
+    await act(async () => {
+      fail(new Error("Failed to fetch"));
+    });
+    expect(screen.queryByText(/can no longer reach Plenum/)).toBeNull();
   });
 
   it("warns about an http:// external URL", async () => {

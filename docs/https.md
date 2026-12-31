@@ -43,19 +43,22 @@ Certbot's `live/` folder holds symlinks into `archive/`. Mount the parent folder
 Turning HTTPS on is a trial, so a certificate that loads but does not work in your browser cannot strand you on a port you cannot open:
 
 1. Plenum checks that the certificate and key load (both files exist, are PEM, and the key matches the certificate). If not, it refuses and changes nothing.
-2. It switches the web UI and MCP ports to HTTPS and stores a deadline 5 minutes ahead in the database. Anything connected to either port over HTTP is disconnected.
+2. It stores a deadline 5 minutes ahead in the database, answers the request, and then switches the web UI and MCP ports to HTTPS. Anything connected to either port over HTTP is disconnected; a request still being answered gets up to 3 seconds to finish first. If the ports cannot be switched (a port that will not bind), Plenum turns HTTPS off, goes back to HTTP and says so on the card.
 3. Open Plenum at its HTTPS address (the card links to it), check that it works, and press **Keep HTTPS** there. Keep HTTPS only counts from the HTTPS address itself, because that is what proves HTTPS works; it is not offered on an HTTP page or in the sidebar panel.
 4. If nobody presses it before the deadline, Plenum switches both ports back to HTTP on its own and says so on the card and in the event log.
 
-The deadline is stored, not held in memory. If the add-on restarts during a trial, Plenum reads it back at start-up: it rolls back at once if the deadline has passed, and otherwise keeps HTTPS and waits out only the time that is left.
+If the web UI port is not published there is no HTTPS address to open, so the confirm dialog warns before the trial starts.
+
+The deadline is stored, not held in memory. If the add-on restarts during a trial, Plenum reads it back at start-up, before any port listens: it rolls back at once (and logs it) if the deadline has passed, and otherwise keeps HTTPS and waits out only the time that is left. A stored deadline that cannot be read counts as passed, so it can only end in HTTP.
 
 Turning HTTPS **off** takes effect at once, with no trial.
 
 ## Renewals and broken certificates
 
-- **Renewals.** The Let's Encrypt add-on does not renew on its own: it runs once and stops, and renews only when it is started again within 30 days of expiry, so start it on a schedule (an automation calling `hassio.addon_start`). Plenum checks the two files every 5 minutes. When they change, it loads the new certificate for new connections, with no restart and no dropped connections. A renewal that does not load (a half-written file, a key that does not match) is logged, and the previous certificate stays in use.
-- **Broken at start-up.** If HTTPS is on but the certificate no longer loads when Plenum starts, it serves HTTP, turns the setting off, and shows why on the card. Turn it on again once the files are fixed.
-- The card shows the certificate's names and expiry date, with a warning from 14 days before it expires.
+- **Renewals.** The Let's Encrypt add-on does not renew on its own: it runs once and stops, and renews only when it is started again within 30 days of expiry, so start it on a schedule (an automation calling `hassio.addon_start`). Plenum checks the two files every 5 minutes. When they change (contents, a replaced file, or a permission fix), it loads the new certificate for new connections, with no restart and no dropped connections. A renewal that does not load (a half-written file, a key that does not match, a file Plenum may not read yet) is logged, the previous certificate stays in use, and it is tried again once the files change.
+- **Broken at start-up.** If HTTPS is on but the certificate no longer loads when Plenum starts, it serves HTTP, turns the setting off, shows why on the card and logs it. Turn it on again once the files are fixed.
+- The card shows the certificate's names (DNS names and IP addresses) and expiry date, with a warning from 14 days before it expires and a different one once it has expired. Plenum does not refuse an expired certificate, but browsers and MCP clients will.
+- Plenum only reads a regular file of at most 1 MiB at either path, so a mistyped path (a folder, a device, a log) is reported as missing or invalid rather than read.
 
 ## Related settings
 
@@ -79,3 +82,4 @@ Turning HTTPS **off** takes effect at once, with no trial.
 | Plenum cannot read the certificate or key file. | File permissions on the host. |
 | The certificate or key is not a valid PEM file, or the key does not match the certificate. | Use the certificate and the key from the same issuance. `fullchain.pem` is best, because browsers then get the intermediate certificate too. |
 | HTTPS was turned off because it was not confirmed within 5 minutes. | Nobody pressed Keep HTTPS from the HTTPS address in time. Make sure the host port is published and the hostname matches the certificate, then try again. |
+| Plenum could not switch the web UI and MCP ports, so it turned HTTPS off and went back to HTTP. | Something else may hold the port. Check the add-on log for the error; if the web UI port does not answer at all, restart the add-on. The sidebar panel keeps working. |

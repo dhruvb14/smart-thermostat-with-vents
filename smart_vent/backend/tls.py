@@ -29,9 +29,10 @@ import contextlib
 import logging
 import os
 import ssl
+import stat
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 from cryptography import x509
@@ -48,6 +49,9 @@ TRIAL_SECONDS = 300
 # renews ~30 days before expiry, so minutes of lag cost nothing.
 WATCH_INTERVAL_SECONDS = 300
 EXPIRY_WARNING_DAYS = 14
+# Largest certificate or key file Plenum will read. A Let's Encrypt fullchain is
+# about 5 KB; the cap only stops a mistyped path (a log, a device) being read.
+MAX_PEM_BYTES = 1024 * 1024
 
 KEY_ENABLED = "https_enabled"
 KEY_CERTFILE = "https_certfile"
@@ -71,6 +75,11 @@ ERROR_MESSAGES: dict[str, str] = {
         "HTTPS was turned off at start-up because the certificate or key could not be "
         "loaded. Plenum is serving HTTP."
     ),
+    "switch_failed": (
+        "Plenum could not switch the web UI and MCP ports, so it turned HTTPS off and went "
+        "back to HTTP. If the web UI port does not answer, restart the add-on; the Home "
+        "Assistant sidebar keeps working."
+    ),
 }
 
 
@@ -92,13 +101,25 @@ def validate_paths(certfile: str, keyfile: str) -> None:
             raise CertError("path_invalid")
 
 
+def _regular_size(path: str) -> int | None:
+    """Size of *path* if it is a regular file (symlinks followed), else None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+
 def load_context(certfile: str, keyfile: str) -> ssl.SSLContext:
     """Build a server SSLContext from a PEM pair, or raise CertError."""
     validate_paths(certfile, keyfile)
-    if not os.path.isfile(certfile):
+    cert_size, key_size = _regular_size(certfile), _regular_size(keyfile)
+    if cert_size is None:
         raise CertError("cert_missing")
-    if not os.path.isfile(keyfile):
+    if key_size is None:
         raise CertError("key_missing")
+    if max(cert_size, key_size) > MAX_PEM_BYTES:
+        raise CertError("invalid_pair")
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     try:
         ctx.load_cert_chain(certfile, keyfile)
@@ -109,12 +130,39 @@ def load_context(certfile: str, keyfile: str) -> ssl.SSLContext:
     return ctx
 
 
+def _read_pem(path: str) -> bytes | None:
+    """Read *path* if it is a regular file of at most MAX_PEM_BYTES, else None.
+
+    The path comes from the operator and is read on every status poll, so it is
+    opened non-blocking and checked through the open descriptor: a FIFO, a
+    device such as /dev/zero, or a huge file is refused without being read.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PEM_BYTES:
+            return None
+        with open(fd, "rb", closefd=False) as fh:
+            data = fh.read(MAX_PEM_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    # The file may have grown since fstat; never hand back more than the cap.
+    return data if len(data) <= MAX_PEM_BYTES else None
+
+
 def describe_cert(certfile: str) -> dict | None:
     """Names and expiry of the first certificate in *certfile*, or None."""
+    data = _read_pem(certfile)
+    if data is None:
+        return None
     try:
-        with open(certfile, "rb") as fh:
-            cert = x509.load_pem_x509_certificate(fh.read())
-    except (OSError, ValueError):
+        cert = x509.load_pem_x509_certificate(data)
+    except ValueError:
         return None
     cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
     subject = str(cns[0].value) if cns else ""
@@ -122,21 +170,48 @@ def describe_cert(certfile: str) -> dict | None:
     with contextlib.suppress(x509.ExtensionNotFound):
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         names = [str(n) for n in san.get_values_for_type(x509.DNSName)]
+        # A LAN or self-signed certificate is often issued for an IP address.
+        names += [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
     not_after = cert.not_valid_after_utc
+    left = not_after - tz.now_utc()
     return {
         "subject": subject,
         "names": names,
         "not_after": not_after.isoformat(),
-        "expires_soon": not_after - tz.now_utc() < timedelta(days=EXPIRY_WARNING_DAYS),
+        "expired": left <= timedelta(0),
+        "expires_soon": timedelta(0) < left < timedelta(days=EXPIRY_WARNING_DAYS),
     }
 
 
 def _signature(certfile: str, keyfile: str) -> tuple | None:
+    """What the renewal watcher compares to notice that the files changed.
+
+    The inode catches a file replaced by rename, and ctime and mode catch a
+    permission fix (chmod/chown), which leaves mtime and size alone: a renewal
+    that first failed as unreadable is retried once it becomes readable.
+    """
     try:
         a, b = os.stat(certfile), os.stat(keyfile)
     except OSError:
         return None
-    return (a.st_mtime_ns, a.st_size, b.st_mtime_ns, b.st_size)
+    return tuple(
+        (st.st_ino, st.st_mode, st.st_mtime_ns, st.st_ctime_ns, st.st_size) for st in (a, b)
+    )
+
+
+def _parse_deadline(raw: str) -> datetime:
+    """The stored trial deadline as an aware UTC time.
+
+    Plenum writes aware UTC times; a naive one is read as UTC. Anything else
+    cannot be trusted, and since the deadline is a safety guard it fails safe:
+    the trial counts as already over, so HTTPS rolls back to HTTP.
+    """
+    try:
+        until = datetime.fromisoformat(raw)
+    except ValueError:
+        log.warning("Stored HTTPS trial deadline is not a valid time; ending the trial")
+        return datetime.fromtimestamp(0, UTC)
+    return until.replace(tzinfo=UTC) if until.tzinfo is None else until
 
 
 # Called with the SSLContext the direct listeners should now use (None = HTTP).
@@ -172,6 +247,9 @@ class TlsManager:
         self._ctx: ssl.SSLContext | None = None
         self._signature: tuple | None = None
         self._apply: ApplyFn | None = None
+        # The context the listeners are serving now. ``_ctx`` is what they
+        # should serve; the two differ only until the watcher switches them.
+        self._served: ssl.SSLContext | None = None
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
@@ -184,30 +262,27 @@ class TlsManager:
     async def _load(self) -> None:
         conn = await self._get_conn()
         raw_until = await db.get_system_setting(conn, KEY_TRIAL_UNTIL, "")
-        until: datetime | None = None
-        if raw_until:
-            try:
-                until = datetime.fromisoformat(raw_until)
-            except ValueError:
-                until = None
         self._state = _State(
             enabled=await db.get_system_setting(conn, KEY_ENABLED, "0") == "1",
             certfile=await db.get_system_setting(conn, KEY_CERTFILE, "") or DEFAULT_CERTFILE,
             keyfile=await db.get_system_setting(conn, KEY_KEYFILE, "") or DEFAULT_KEYFILE,
-            trial_until=until,
+            trial_until=_parse_deadline(raw_until) if raw_until else None,
             last_error=await db.get_system_setting(conn, KEY_LAST_ERROR, ""),
         )
 
-    async def _save(self) -> None:
+    async def _save(self, s: _State) -> None:
+        """Write *s* to the database in one transaction."""
         conn = await self._get_conn()
-        s = self._state
-        await db.set_system_setting(conn, KEY_ENABLED, "1" if s.enabled else "0")
-        await db.set_system_setting(conn, KEY_CERTFILE, s.certfile)
-        await db.set_system_setting(conn, KEY_KEYFILE, s.keyfile)
-        await db.set_system_setting(
-            conn, KEY_TRIAL_UNTIL, s.trial_until.isoformat() if s.trial_until else ""
+        await db.set_system_settings(
+            conn,
+            {
+                KEY_ENABLED: "1" if s.enabled else "0",
+                KEY_CERTFILE: s.certfile,
+                KEY_KEYFILE: s.keyfile,
+                KEY_TRIAL_UNTIL: s.trial_until.isoformat() if s.trial_until else "",
+                KEY_LAST_ERROR: s.last_error,
+            },
         )
-        await db.set_system_setting(conn, KEY_LAST_ERROR, s.last_error)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -215,32 +290,54 @@ class TlsManager:
         """Resolve the stored state and return the context to start with.
 
         Rolls back an expired trial, and falls back to HTTP if the stored pair
-        no longer loads. Called before the direct listeners exist.
+        no longer loads. Called before any port is listening, so no request can
+        see the state before it is loaded.
         """
         await self._load()
         s = self._state
         if not s.enabled:
             return None
         if s.trial_until is not None and s.trial_until <= tz.now_utc():
+            log.warning("HTTPS trial ended while Plenum was stopped; starting on HTTP")
             await self._turn_off("trial_expired")
+            await self._log_event(
+                "warning",
+                "HTTPS not confirmed within 5 minutes; rolled back to HTTP at start-up",
+                None,
+            )
             return None
         try:
             self._ctx = load_context(s.certfile, s.keyfile)
         except CertError as exc:
             log.warning("HTTPS certificate failed to load at start-up (%s)", exc.kind)
             await self._turn_off("boot_failed")
+            await self._log_event(
+                "warning",
+                "HTTPS certificate did not load at start-up; serving HTTP",
+                {"reason": exc.kind},
+            )
             return None
         self._signature = _signature(s.certfile, s.keyfile)
         return self._ctx
 
-    def start(self, apply: ApplyFn) -> None:
-        """Begin watching the trial deadline and the certificate files."""
+    def start(self, apply: ApplyFn, serving: ssl.SSLContext | None) -> None:
+        """Begin watching the trial deadline and the certificate files.
+
+        *serving* is the context the listeners were started with. If a request
+        changed the setting in between, the first tick switches to it.
+        """
         self._apply = apply
+        self._served = serving
+        if self._ctx is not serving:
+            self._wake.set()
         self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         if self._task is not None:
-            self._task.cancel()
+            # Let a switch in progress finish first: cancelling it half way
+            # would leave the listeners half stopped.
+            async with self._lock:
+                self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
             self._task = None
@@ -260,49 +357,79 @@ class TlsManager:
                 log.exception("HTTPS watcher tick failed")
 
     async def tick(self) -> None:
-        """Expire an unconfirmed trial; pick up a renewed certificate."""
+        """Expire an unconfirmed trial, pick up a renewed certificate, and make
+        the listeners serve what the setting says."""
         async with self._lock:
             s = self._state
-            if not s.enabled:
-                return
-            if s.trial_until is not None and s.trial_until <= tz.now_utc():
+            if s.enabled and s.trial_until is not None and s.trial_until <= tz.now_utc():
                 await self._turn_off("trial_expired")
-                await self._push(None)
                 await self._log_event(
                     "warning",
                     "HTTPS not confirmed within 5 minutes; rolled back to HTTP",
                     None,
                 )
-                return
-            sig = _signature(s.certfile, s.keyfile)
-            if sig is None or sig == self._signature or self._ctx is None:
-                return
-            try:
-                load_context(s.certfile, s.keyfile)  # validate before touching the live one
-                self._ctx.load_cert_chain(s.certfile, s.keyfile)
-            except (CertError, ssl.SSLError, OSError):
-                log.warning("Renewed HTTPS certificate did not load; keeping the current one")
-                await self._log_event(
-                    "warning",
-                    "The certificate files changed but did not load; still using the previous certificate",
-                    None,
-                )
-                self._signature = sig  # don't retry the same broken pair every tick
-                return
-            self._signature = sig
-            await self._log_event("info", "Reloaded the renewed HTTPS certificate", None)
+            elif s.enabled:
+                await self._reload_if_renewed()
+            await self._switch()
+
+    async def _reload_if_renewed(self) -> None:
+        s = self._state
+        sig = _signature(s.certfile, s.keyfile)
+        if sig is None or sig == self._signature or self._ctx is None:
+            return
+        try:
+            load_context(s.certfile, s.keyfile)  # validate before touching the live one
+            self._ctx.load_cert_chain(s.certfile, s.keyfile)
+        except (CertError, ssl.SSLError, OSError):
+            log.warning("Renewed HTTPS certificate did not load; keeping the current one")
+            await self._log_event(
+                "warning",
+                "The certificate files changed but did not load; still using the previous certificate",
+                None,
+            )
+            self._signature = sig  # don't retry the same broken pair every tick
+            return
+        self._signature = sig
+        await self._log_event("info", "Reloaded the renewed HTTPS certificate", None)
+
+    async def _switch(self) -> None:
+        """Restart the listeners on the protocol the setting asks for.
+
+        Runs only in the watcher task, never inside the request that changed
+        the setting: the MCP server cannot be stopped from inside a tool call
+        it is still serving, so the request answers first and this follows.
+        If the switch fails, HTTPS is turned off and HTTP is tried, so the
+        stored setting never claims a protocol the ports are not serving.
+        """
+        target = self._ctx
+        if self._apply is None or target is self._served:
+            return
+        try:
+            await self._apply(target)
+        except Exception:
+            log.exception(
+                "Failed to switch the web UI and MCP ports to %s",
+                "HTTPS" if target is not None else "HTTP",
+            )
+        else:
+            self._served = target
+            return
+        await self._turn_off("switch_failed")
+        try:
+            await self._apply(None)
+        except Exception:
+            log.exception("Failed to restart the web UI and MCP ports over HTTP")
+        self._served = None
+        await self._log_event(
+            "warning", "Could not switch the web UI and MCP ports; HTTPS is off", None
+        )
 
     async def _turn_off(self, error_kind: str) -> None:
-        self._state.enabled = False
-        self._state.trial_until = None
-        self._state.last_error = error_kind
+        new = replace(self._state, enabled=False, trial_until=None, last_error=error_kind)
+        await self._save(new)
+        self._state = new
         self._ctx = None
         self._signature = None
-        await self._save()
-
-    async def _push(self, ctx: ssl.SSLContext | None) -> None:
-        if self._apply is not None:
-            await self._apply(ctx)
 
     # -- operations called by the API ---------------------------------------
 
@@ -310,39 +437,35 @@ class TlsManager:
         """Save the paths and switch HTTPS on (with a trial) or off.
 
         Raises CertError without changing anything if *enabled* and the pair
-        does not load.
+        does not load. The listeners switch a moment later, in the watcher
+        task (see ``_switch``); the state returned by ``status`` already shows
+        the new protocol.
         """
         async with self._lock:
             validate_paths(certfile, keyfile)
             s = self._state
             if not enabled:
-                was_on = s.enabled
-                s.certfile, s.keyfile = certfile, keyfile
-                s.enabled = False
-                s.trial_until = None
-                s.last_error = ""
-                self._ctx = None
-                self._signature = None
-                await self._save()
-                if was_on:
-                    await self._push(None)
-                return
-            unchanged = (
-                s.enabled
-                and s.trial_until is None
-                and (certfile, keyfile) == (s.certfile, s.keyfile)
-            )
-            if unchanged:
-                return
-            ctx = load_context(certfile, keyfile)
-            s.certfile, s.keyfile = certfile, keyfile
-            s.enabled = True
-            s.trial_until = tz.now_utc() + timedelta(seconds=self._trial_seconds)
-            s.last_error = ""
-            self._ctx = ctx
-            self._signature = _signature(certfile, keyfile)
-            await self._save()
-            await self._push(ctx)
+                new = _State(enabled=False, certfile=certfile, keyfile=keyfile)
+                ctx: ssl.SSLContext | None = None
+                sig = None
+            else:
+                unchanged = (
+                    s.enabled
+                    and s.trial_until is None
+                    and (certfile, keyfile) == (s.certfile, s.keyfile)
+                )
+                if unchanged:
+                    return
+                ctx = load_context(certfile, keyfile)
+                sig = _signature(certfile, keyfile)
+                new = _State(
+                    enabled=True,
+                    certfile=certfile,
+                    keyfile=keyfile,
+                    trial_until=tz.now_utc() + timedelta(seconds=self._trial_seconds),
+                )
+            await self._save(new)
+            self._state, self._ctx, self._signature = new, ctx, sig
             self._wake.set()
 
     async def confirm(self) -> bool:
@@ -350,13 +473,15 @@ class TlsManager:
         async with self._lock:
             if not self._state.enabled or self._state.trial_until is None:
                 return False
-            self._state.trial_until = None
-            await self._save()
+            new = replace(self._state, trial_until=None)
+            await self._save(new)
+            self._state = new
             self._wake.set()
             return True
 
     @property
     def serving_https(self) -> bool:
+        """HTTPS is what the ports serve, or will within a moment of a change."""
         return self._ctx is not None
 
     def status(self) -> dict:

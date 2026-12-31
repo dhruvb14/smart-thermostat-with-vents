@@ -284,6 +284,7 @@ class HttpsCertificateSchema(Schema):
     subject = fields.Str()
     names = fields.List(fields.Str())
     not_after = fields.Str()
+    expired = fields.Bool()
     expires_soon = fields.Bool()
 
 
@@ -291,7 +292,8 @@ class HttpsStatusSchema(Schema):
     """HTTPS on the direct ports (Issue #817).
 
     ``enabled`` is the stored setting; ``serving_https`` is what the web UI and
-    MCP ports are actually speaking. ``trial_until`` is set while a five-minute
+    MCP ports are speaking, or will be a moment after a change (the ports
+    restart just after the request that changed the setting is answered). ``trial_until`` is set while a five-minute
     confirm-or-roll-back trial runs. The host ports come from the Supervisor
     (null on Docker or when a port is not published).
     """

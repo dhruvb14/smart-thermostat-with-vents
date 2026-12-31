@@ -63,6 +63,9 @@ INGRESS_PORT = int(os.environ.get("INGRESS_PORT", 8098))
 # Dedicated port for the HTTP MCP server (native ASGI). Exposed via config.yaml
 # `ports:` like the web UI; the endpoint is gated by the `mcp_enabled` toggle.
 MCP_PORT = int(os.environ.get("MCP_PORT", 9099))
+# How long a request still being answered on a direct port may run once that
+# port swaps between HTTP and HTTPS. The MCP server's uvicorn gets the same.
+DIRECT_CLOSE_TIMEOUT = 3
 FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 
 
@@ -501,28 +504,39 @@ class DirectListeners:
             await self._site.stop()
             self._site = None
 
-    def _close_direct_connections(self) -> None:
-        """Close kept-alive connections accepted on the direct port.
+    async def _close_direct_connections(self) -> None:
+        """Close the connections still open on the direct port.
 
         Stopping a site only closes its listening socket, so a client holding a
         keep-alive connection would go on talking the old protocol, plain HTTP
-        included, after HTTPS was turned on. Each is closed once its current
-        request is answered. Ingress connections (other port) are left alone.
+        included, after HTTPS was turned on. This is aiohttp's own shutdown
+        sequence for one port: ``close`` wakes idle connections so they end at
+        once, and ``shutdown`` lets a request still being answered finish (up to
+        a few seconds) before the connection is closed. Ingress connections
+        (other port) are left alone.
         """
         server = self._runner.server
+        handlers = []
         for handler in list(server.connections if server is not None else ()):
             transport = handler.transport
             sockname = transport.get_extra_info("sockname") if transport is not None else None
             if isinstance(sockname, tuple) and len(sockname) >= 2 and sockname[1] == self._port:
-                handler.close()
+                handlers.append(handler)
+        for handler in handlers:
+            handler.close()
+        await asyncio.gather(*(h.shutdown(DIRECT_CLOSE_TIMEOUT) for h in handlers))
 
     async def apply(self, ctx: ssl.SSLContext | None) -> None:
         await self.stop()
-        await self.start(ctx)
-        self._close_direct_connections()
         # Live WebSockets on the old protocol would otherwise linger; closing
-        # them makes every browser reconnect on whatever is now being served.
-        await self._app["ws_manager"].close_all()
+        # them makes every browser on this port reconnect on whatever is now
+        # served. First, so their requests are over before the next step.
+        await self._app["ws_manager"].close_on_port(self._port)
+        # Nothing listens on the direct port between stop and start, so every
+        # connection still on it predates the swap; none from the new site can
+        # be caught by this.
+        await self._close_direct_connections()
+        await self.start(ctx)
 
 
 async def main() -> None:
@@ -534,14 +548,17 @@ async def main() -> None:
     log.info("Starting Plenum on port %d — binding immediately", PORT)
     runner = web.AppRunner(app)
     await runner.setup()  # runs on_startup → scheduler is started after this
+    # Load the HTTPS setting before any port listens, so no request can read
+    # or change it before it is loaded (Issue #817).
+    tls_manager: tls.TlsManager = app["tls"]
+    direct_ctx = await tls_manager.boot()
     host = internal_host(app)
     await web.TCPSite(runner, host, INGRESS_PORT).start()
     log.info("Ingress/loopback listening on %s:%d over HTTP", host, INGRESS_PORT)
 
-    tls_manager: tls.TlsManager = app["tls"]
     listeners = DirectListeners(app, runner)
-    await listeners.start(await tls_manager.boot())
-    tls_manager.start(listeners.apply)
+    await listeners.start(direct_ctx)
+    tls_manager.start(listeners.apply, direct_ctx)
 
     mqtt_ctx = await _start_mqtt_bridge(app)
 
@@ -700,7 +717,7 @@ async def _start_mcp_server(
             access_log=False,
             lifespan="on",
             # A long-lived MCP stream must not hold up an HTTP <-> HTTPS swap.
-            timeout_graceful_shutdown=3,
+            timeout_graceful_shutdown=DIRECT_CLOSE_TIMEOUT,
         )
         if ssl_context is not None:
             # Serve TLS from the context the TLS manager owns, so a renewed

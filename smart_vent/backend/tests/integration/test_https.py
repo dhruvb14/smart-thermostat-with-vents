@@ -12,6 +12,8 @@ import asyncio
 import contextlib
 import json
 import socket
+import ssl
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from backend.api.ws_handler import WSManager
 from backend.mqtt import config as mqtt_config
 
 from ..tls_certs import write_pair
+from .mcp_wire import RawMcpClient, tool_failed, tool_result_json
 
 HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 
@@ -80,12 +83,13 @@ async def stack(app: web.Application, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     monkeypatch.setattr(main_mod, "INGRESS_PORT", ports["ingress"])
     runner = web.AppRunner(app)
     await runner.setup()
+    manager: tls.TlsManager = app["tls"]
+    direct_ctx = await manager.boot()  # as main() does: before any port listens
     await web.TCPSite(runner, main_mod.internal_host(app), ports["ingress"]).start()
     s = _Stack(app, runner, ports)
-    manager: tls.TlsManager = app["tls"]
     s.listeners = main_mod.DirectListeners(app, runner, port=ports["web"])
-    await s.listeners.start(await manager.boot())
-    manager.start(s.listeners.apply)
+    await s.listeners.start(direct_ctx)
+    manager.start(s.listeners.apply, direct_ctx)
     try:
         yield s
     finally:
@@ -93,6 +97,17 @@ async def stack(app: web.Application, monkeypatch: pytest.MonkeyPatch) -> AsyncI
         await s.listeners.stop()
         await s.session.close()
         await runner.cleanup()
+
+
+async def _settings_once(stack: _Stack, done) -> dict:
+    """Poll the HTTPS setting over ingress until ``done(body)``; that body."""
+    body: object = None
+    for _ in range(150):
+        _, body = await stack.request("GET", stack.url("ingress", "/api/settings/https"))
+        if isinstance(body, dict) and done(body):
+            return body
+        await asyncio.sleep(0.03)
+    raise AssertionError(f"the HTTPS setting never got there: {body!r}")
 
 
 class TestSwitchingProtocols:
@@ -162,11 +177,122 @@ class TestSwitchingProtocols:
             json={"enabled": True, "certfile": cert, "keyfile": key},
         )
         assert status == 200
-        await stack.wait_for("GET", stack.url("web", "/api/healthz"), 200)
-        _, body = await stack.request("GET", stack.url("web", "/api/settings/https"))
-        assert isinstance(body, dict)
-        assert body["enabled"] is False
+        body = await _settings_once(stack, lambda b: b["enabled"] is False)
         assert body["last_error"] == tls.ERROR_MESSAGES["trial_expired"]
+        await stack.wait_for("GET", stack.url("web", "/api/healthz"), 200)
+
+
+def _client_tls() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+async def _keepalive_get(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bytes:
+    """One keep-alive GET /api/healthz on an open connection; the status line."""
+    writer.write(b"GET /api/healthz HTTP/1.1\r\nHost: plenum\r\n\r\n")
+    await writer.drain()
+    status = await asyncio.wait_for(reader.readline(), 5)
+    length = 0
+    while (line := await asyncio.wait_for(reader.readline(), 5)) not in (b"\r\n", b""):
+        name, _, value = line.decode().partition(":")
+        if name.lower() == "content-length":
+            length = int(value)
+    await reader.readexactly(length)
+    return status
+
+
+class TestTheSwapOverRealConnections:
+    async def test_turning_https_on_from_an_mcp_tool_call_answers_the_call(
+        self, stack: _Stack, tmp_path: Path
+    ) -> None:
+        # The MCP server serves the tool call that asks it to restart. The
+        # swap must wait for the answer instead of the answer waiting for the
+        # swap, which used to hold the call until uvicorn dropped it.
+        cert, key = write_pair(tmp_path)
+        await stack.app["scheduler"].set_mcp_enabled(True)
+        mcp = RawMcpClient(stack.session, stack.url("mcp", "/mcp"))
+        await mcp.initialize("2025-06-18")
+        started = time.monotonic()
+        reply = await mcp.call_tool_raw(
+            "post_settings_https", {"enabled": True, "certfile": cert, "keyfile": key}
+        )
+        elapsed = time.monotonic() - started
+        assert not tool_failed(reply), reply
+        body = tool_result_json(reply)
+        assert body["enabled"] is True and body["trial_until"] is not None
+        assert elapsed < 2, f"the tool call took {elapsed:.1f}s"
+        await stack.wait_for("GET", stack.url("web", "/api/healthz", "https"), 200)
+        await stack.app["scheduler"].set_mcp_enabled(False)  # so /mcp answers a plain 503
+        await stack.wait_for("GET", stack.url("mcp", "/mcp", "https"), 503)
+
+    async def test_old_keepalive_connections_close_and_new_ones_stay_open(
+        self, stack: _Stack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cert, key = write_pair(tmp_path)
+        assert stack.listeners is not None
+        web_port = stack.ports["web"]
+
+        # A browser holding a plain-HTTP keep-alive connection to the web UI.
+        old_reader, old_writer = await asyncio.open_connection("127.0.0.1", web_port)
+        assert b"200" in await _keepalive_get(old_reader, old_writer)
+
+        # A client that connects to the HTTPS listener the moment it is up,
+        # before anything else in the swap has run.
+        fresh: list[tuple[asyncio.StreamReader, asyncio.StreamWriter]] = []
+        real_start = stack.listeners.start
+
+        async def _start_then_connect(ctx: ssl.SSLContext | None) -> None:
+            await real_start(ctx)
+            if ctx is not None:
+                pair = await asyncio.open_connection("127.0.0.1", web_port, ssl=_client_tls())
+                assert b"200" in await _keepalive_get(*pair)
+                fresh.append(pair)
+
+        monkeypatch.setattr(stack.listeners, "start", _start_then_connect)
+        status, _ = await stack.request(
+            "POST",
+            stack.url("ingress", "/api/settings/https"),
+            json={"enabled": True, "certfile": cert, "keyfile": key},
+        )
+        assert status == 200
+        await stack.wait_for("GET", stack.url("web", "/api/healthz", "https"), 200)
+        assert fresh, "the HTTPS listener never started"
+
+        # The plain-HTTP connection from before the swap was closed ...
+        assert await asyncio.wait_for(old_reader.read(), 5) == b""
+        # ... and the one made on the new listener still answers.
+        assert b"200" in await _keepalive_get(*fresh[0])
+        for _, writer in [(old_reader, old_writer), *fresh]:
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+
+    async def test_a_failed_swap_falls_back_to_http(
+        self, stack: _Stack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cert, key = write_pair(tmp_path)
+        assert stack.listeners is not None
+        real_start = stack.listeners.start
+
+        async def _https_cannot_bind(ctx: ssl.SSLContext | None) -> None:
+            if ctx is not None:
+                raise OSError(98, "Address already in use")
+            await real_start(ctx)
+
+        monkeypatch.setattr(stack.listeners, "start", _https_cannot_bind)
+        status, _ = await stack.request(
+            "POST",
+            stack.url("ingress", "/api/settings/https"),
+            json={"enabled": True, "certfile": cert, "keyfile": key},
+        )
+        assert status == 200
+        body = await _settings_once(stack, lambda b: b["enabled"] is False)
+        await stack.wait_for("GET", stack.url("web", "/api/healthz"), 200)
+        assert body["enabled"] is False
+        assert body["serving_https"] is False
+        assert body["last_error"] == tls.ERROR_MESSAGES["switch_failed"]
 
 
 class TestHttpsApi:
@@ -200,6 +326,18 @@ class TestHttpsApi:
         assert body["web_host_port"] == 18099
         assert body["mcp_host_port"] is None
 
+    async def test_a_supervisor_blip_is_not_cached(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "t")
+        answers: list[dict | None] = [None, {"network": {"8099/tcp": 18099}}]
+        monkeypatch.setattr(mqtt_config, "supervisor_get", lambda path: answers.pop(0))
+        first = await (await client.get("/api/settings/https")).json()
+        assert first["web_host_port"] is None
+        second = await (await client.get("/api/settings/https")).json()
+        assert second["web_host_port"] == 18099
+        assert answers == []
+
     @pytest.mark.parametrize(
         "payload",
         [{}, {"enabled": "yes"}, ["enabled"]],
@@ -228,8 +366,7 @@ class TestHttpsApi:
         self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cert, key = write_pair(tmp_path)
-        monkeypatch.setenv("PLENUM_EXTERNAL_URL", "http://plenum.example.test:8099")
-        client.app["tls"]._apply = None  # the test server has no direct listeners to swap
+        monkeypatch.setenv("PLENUM_EXTERNAL_URL", "  HTTP://plenum.example.test:8099")
         resp = await client.post(
             "/api/settings/https",
             json={"enabled": True, "certfile": f" {cert} ", "keyfile": key},
@@ -239,6 +376,10 @@ class TestHttpsApi:
         assert resp.status == 200, body
         assert body["certfile"] == cert  # trimmed
         assert body["external_url_insecure"] is True
+        logged = await (await client.get("/api/logs/events")).json()
+        events = logged if isinstance(logged, list) else logged["events"]
+        details = [e.get("details") for e in events]
+        assert {"certfile": cert, "keyfile": key} in details  # trimmed in the log too
 
     async def test_saving_paths_while_off(self, client: TestClient) -> None:
         resp = await client.post(
@@ -262,30 +403,65 @@ class TestInternalHost:
         assert main_mod.internal_host({"supervisor_ip": None}) == "127.0.0.1"  # type: ignore[arg-type]
 
 
-class TestWsCloseAll:
-    async def test_closes_every_client_and_survives_a_failure(self) -> None:
+class TestWsCloseOnPort:
+    async def test_closes_only_that_ports_clients_and_survives_a_failure(self) -> None:
         manager = WSManager()
-        closed: list[int] = []
+        closed: list[str] = []
 
         class _WS:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
             async def close(self, code: int) -> None:
-                closed.append(code)
+                assert code == aiohttp.WSCloseCode.GOING_AWAY
+                closed.append(self.name)
 
         class _Broken:
             async def close(self, code: int) -> None:
                 raise RuntimeError("gone")
 
-        good, bad = _WS(), _Broken()
-        manager._clients.add(good)  # type: ignore[arg-type]
-        manager._clients.add(bad)  # type: ignore[arg-type]
-        await manager.close_all()
-        assert closed == [aiohttp.WSCloseCode.GOING_AWAY]
+        direct, ingress, bad = _WS("direct"), _WS("ingress"), _Broken()
+        for ws, port in ((direct, 8099), (ingress, 8098), (bad, 8099)):
+            manager._clients.add(ws)  # type: ignore[arg-type]
+            manager._ports[ws] = port  # type: ignore[index]
+        await manager.close_on_port(8099)
+        assert closed == ["direct"]
         with contextlib.suppress(Exception):
-            del good, bad
+            del direct, ingress, bad
+
+    async def test_a_browser_on_the_direct_port_is_closed_one_on_ingress_is_not(
+        self, stack: _Stack, tmp_path: Path
+    ) -> None:
+        cert, key = write_pair(tmp_path)
+        direct = await stack.session.ws_connect(stack.url("web", "/ws"), headers=HEADERS)
+        sidebar = await stack.session.ws_connect(stack.url("ingress", "/ws"), headers=HEADERS)
+        try:
+            status, _ = await stack.request(
+                "POST",
+                stack.url("ingress", "/api/settings/https"),
+                json={"enabled": True, "certfile": cert, "keyfile": key},
+            )
+            assert status == 200
+            ended = (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+            while (msg := await asyncio.wait_for(direct.receive(), 10)).type not in ended:
+                assert msg.type == aiohttp.WSMsgType.TEXT  # live events until the swap
+            await stack.wait_for("GET", stack.url("web", "/api/healthz", "https"), 200)
+            assert not sidebar.closed
+        finally:
+            await direct.close()
+            await sidebar.close()
+
+    def test_local_port_without_a_transport(self) -> None:
+        from backend.api import ws_handler
+
+        class _Req:
+            transport = None
+
+        assert ws_handler._local_port(_Req()) is None  # type: ignore[arg-type]
 
 
 class TestCloseDirectConnections:
-    def test_only_connections_on_the_direct_port_are_closed(self) -> None:
+    async def test_only_connections_on_the_direct_port_are_closed(self) -> None:
         closed: list[str] = []
 
         class _Transport:
@@ -301,7 +477,11 @@ class TestCloseDirectConnections:
                 self.transport = transport
 
             def close(self):
-                closed.append(self.name)
+                closed.append(f"close {self.name}")
+
+            async def shutdown(self, timeout):
+                assert timeout == main_mod.DIRECT_CLOSE_TIMEOUT
+                closed.append(f"shutdown {self.name}")
 
         class _Server:
             connections = [
@@ -315,15 +495,15 @@ class TestCloseDirectConnections:
             server = _Server()
 
         listeners = main_mod.DirectListeners({}, _Runner(), port=8099)  # type: ignore[arg-type]
-        listeners._close_direct_connections()
-        assert closed == ["direct"]
+        await listeners._close_direct_connections()
+        assert closed == ["close direct", "shutdown direct"]
 
-    def test_no_server_yet(self) -> None:
+    async def test_no_server_yet(self) -> None:
         class _Runner:
             server = None
 
         listeners = main_mod.DirectListeners({}, _Runner(), port=8099)  # type: ignore[arg-type]
-        listeners._close_direct_connections()
+        await listeners._close_direct_connections()
 
     async def test_stop_before_start_is_a_no_op(self) -> None:
         listeners = main_mod.DirectListeners({}, None, port=8099)  # type: ignore[arg-type]

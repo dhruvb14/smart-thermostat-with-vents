@@ -778,7 +778,10 @@ class TestWSManagerErrorFrame:
 
 
 class MagicMockRequest:
-    """Minimal request stand-in — WSManager.handle only passes it to prepare()."""
+    """Minimal request stand-in — WSManager.handle passes it to prepare() and
+    reads the local port off its transport (none here)."""
+
+    transport = None
 
 
 class TestMainLifecycle:

@@ -4665,20 +4665,25 @@ async def _https_status(request: web.Request) -> dict:
     status = manager.status()
     supervisor = bool(os.environ.get("SUPERVISOR_TOKEN"))
     # Host-port mappings only change when the add-on restarts, and the card
-    # polls this every few seconds during a trial, so ask the Supervisor once.
-    if manager.host_ports is None:
+    # polls this every few seconds during a trial, so ask the Supervisor once:
+    # once it has answered. A failed call is retried on the next read, so a
+    # blip cannot hide the HTTPS address until the next restart.
+    ports = manager.host_ports
+    if ports is None:
         info = (
             await asyncio.to_thread(mqtt_config.supervisor_get, "/addons/self/info")
             if supervisor
             else None
         )
-        manager.host_ports = tls.host_ports(
+        ports = tls.host_ports(
             info,
             int(os.environ.get("PORT", 8099)),
             int(os.environ.get("MCP_PORT", 9099)),
         )
-    web_port, mcp_port = manager.host_ports
-    external = os.environ.get("PLENUM_EXTERNAL_URL", "")
+        if info is not None or not supervisor:
+            manager.host_ports = ports
+    web_port, mcp_port = ports
+    external = os.environ.get("PLENUM_EXTERNAL_URL", "").strip().lower()
     status.update(
         {
             "supervisor": supervisor,
@@ -4718,8 +4723,9 @@ async def set_https_settings(request: web.Request) -> web.Response:
     keyfile = body.get("keyfile", current["keyfile"])
     if not isinstance(certfile, str) or not isinstance(keyfile, str):
         return error(tls.ERROR_MESSAGES["path_invalid"])
+    certfile, keyfile = certfile.strip(), keyfile.strip()
     try:
-        await manager.configure(body["enabled"], certfile.strip(), keyfile.strip())
+        await manager.configure(body["enabled"], certfile, keyfile)
     except tls.CertError as exc:
         log.warning("HTTPS settings refused (%s)", exc.kind)
         return error(exc.message)

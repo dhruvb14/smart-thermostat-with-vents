@@ -81,16 +81,23 @@ export default function HttpsCard() {
   // rollback or a confirm from another tab shows up here.
   useEffect(() => {
     if (!trialUntil) return;
+    // A poll still in flight when the trial ends (Keep HTTPS, Turn off) or the
+    // card unmounts must not write its stale answer back.
+    let cancelled = false;
     const tick = setInterval(() => setNow(Date.now()), 1000);
     const poll = setInterval(() => {
       getHttpsStatus()
         .then((s) => {
+          if (cancelled) return;
           setUnreachable(false);
           setStatus(s);
         })
-        .catch(() => setUnreachable(true));
+        .catch(() => {
+          if (!cancelled) setUnreachable(true);
+        });
     }, TRIAL_POLL_MS);
     return () => {
+      cancelled = true;
       clearInterval(tick);
       clearInterval(poll);
     };
@@ -129,6 +136,10 @@ export default function HttpsCard() {
   const pathsChanged =
     status !== null && (certfile !== status.certfile || keyfile !== status.keyfile);
   const address = status ? httpsAddress(status, window.location, isIngress) : null;
+  const certificate = status?.certificate ?? null;
+  const certNames = certificate
+    ? (certificate.names.length ? certificate.names : [certificate.subject]).filter(Boolean)
+    : [];
   const remaining = trialUntil
     ? Math.max(0, Math.round((new Date(trialUntil).getTime() - now) / 1000))
     : 0;
@@ -278,21 +289,28 @@ export default function HttpsCard() {
             </dd>
           </dl>
 
-          {status?.certificate && (
+          {certificate && (
             <div style={{ margin: ".75rem 0", fontSize: ".9rem" }} data-testid="https-certificate">
               <div>
-                {status.serving_https
-                  ? "Serving the certificate for "
-                  : "Found a certificate at this path for "}
-                <strong>
-                  {(status.certificate.names.length
-                    ? status.certificate.names
-                    : [status.certificate.subject]
-                  ).join(", ")}
-                </strong>
-                , expires <Time value={status.certificate.not_after} kind="date" />.
+                {status?.serving_https
+                  ? "Serving the certificate"
+                  : "Found a certificate at this path"}
+                {certNames.length > 0 && (
+                  <>
+                    {" for "}
+                    <strong>{certNames.join(", ")}</strong>
+                  </>
+                )}
+                , {certificate.expired ? "expired" : "expires"}{" "}
+                <Time value={certificate.not_after} kind="date" />.
               </div>
-              {status.certificate.expires_soon && (
+              {certificate.expired && (
+                <div className="badge badge-red" style={{ display: "block", marginTop: ".5rem" }}>
+                  This certificate has expired. Browsers and MCP clients refuse it until it is
+                  renewed.
+                </div>
+              )}
+              {certificate.expires_soon && (
                 <div
                   className="badge badge-orange"
                   style={{ display: "block", marginTop: ".5rem" }}
@@ -373,16 +391,30 @@ export default function HttpsCard() {
           onClick={(e) => e.target === e.currentTarget && setConfirmOpen(false)}
         >
           <div className="modal">
-            <div className="modal-title">Turn on HTTPS?</div>
+            <div className="modal-title">
+              {enabled ? "Switch to these files?" : "Turn on HTTPS?"}
+            </div>
             <p>
-              Plenum switches the web UI port and the MCP server port to HTTPS together, using this
-              certificate. Anything connected to either port over HTTP is disconnected.
+              {enabled
+                ? "Plenum restarts the web UI port and the MCP server port with the certificate in these files. Anything connected to either port is disconnected."
+                : "Plenum switches the web UI port and the MCP server port to HTTPS together, using this certificate. Anything connected to either port over HTTP is disconnected."}
             </p>
             <p>
               You then have <strong>5 minutes</strong> to open Plenum at its HTTPS address and press{" "}
               <strong>Keep HTTPS</strong> there. If nobody does, Plenum switches both ports back to
               HTTP on its own.
             </p>
+            {address === null && (
+              <div
+                className="badge badge-orange"
+                style={{ display: "block", marginTop: ".75rem" }}
+                data-testid="https-confirm-no-address"
+              >
+                The web UI port (8099/tcp) is not published, so there will be no HTTPS address to
+                open and press Keep HTTPS, and HTTPS will roll back after 5 minutes. Set a host port
+                for 8099/tcp in the add-on&apos;s Network settings first.
+              </div>
+            )}
             <div className="modal-footer">
               <button className="btn btn-secondary" onClick={() => setConfirmOpen(false)}>
                 Cancel
@@ -394,7 +426,7 @@ export default function HttpsCard() {
                   void submit(true);
                 }}
               >
-                Turn on HTTPS
+                {enabled ? "Switch to these files" : "Turn on HTTPS"}
               </button>
             </div>
           </div>
