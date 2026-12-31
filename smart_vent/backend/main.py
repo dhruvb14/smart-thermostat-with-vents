@@ -101,9 +101,11 @@ def _apply_security_headers(headers: Any, request: web.Request) -> None:
         "frame-ancestors 'self';"
     )
 
-    # HSTS: Only if request is secure (SSL/TLS)
-    if request.secure:
-        headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    # No HSTS (Strict-Transport-Security), not even over HTTPS (#817). A
+    # browser applies it to the whole hostname, every port included, so after
+    # opening Plenum's HTTPS port it would refuse plain HTTP to Home Assistant
+    # itself on that name (taking the sidebar panel with it), and to Plenum
+    # after a rollback or Turn off, for as long as max-age.
 
     # Suppress Server header
     headers["Server"] = ""

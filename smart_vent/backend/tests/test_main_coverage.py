@@ -97,22 +97,15 @@ class TestApplySecurityHeaders:
         assert headers.get("X-XSS-Protection") == "1; mode=block"
         assert headers.get("Server") == ""
 
-    def test_hsts_set_for_secure_requests(self):
+    @pytest.mark.parametrize("secure", [True, False])
+    def test_no_hsts_even_over_https(self, secure: bool):
+        # HSTS covers every port of the hostname, Home Assistant's own
+        # included, so Plenum's HTTPS ports never send it (#817).
         from unittest.mock import MagicMock
 
         headers: dict = {}
         request = MagicMock()
-        request.secure = True
-        _apply_security_headers(headers, request)
-        hsts = headers.get("Strict-Transport-Security", "")
-        assert "max-age=31536000" in hsts
-
-    def test_hsts_not_set_for_insecure_requests(self):
-        from unittest.mock import MagicMock
-
-        headers: dict = {}
-        request = MagicMock()
-        request.secure = False
+        request.secure = secure
         _apply_security_headers(headers, request)
         assert "Strict-Transport-Security" not in headers
 

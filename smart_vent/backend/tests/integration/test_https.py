@@ -132,6 +132,14 @@ class TestSwitchingProtocols:
         # Both direct ports now speak TLS; the ingress port is still HTTP.
         await stack.wait_for("GET", stack.url("web", "/api/healthz", "https"), 200)
         await stack.wait_for("GET", stack.url("mcp", "/mcp", "https"), 503)
+        # Without HSTS: a browser would apply it to every port of the hostname,
+        # Home Assistant's own included.
+        async with stack.session.get(
+            stack.url("web", "/api/healthz", "https"), ssl=False, headers=HEADERS
+        ) as resp:
+            assert resp.status == 200
+            assert resp.url.scheme == "https"
+            assert "Strict-Transport-Security" not in resp.headers
         with pytest.raises(aiohttp.ClientError):
             await stack.request("GET", stack.url("web", "/api/healthz"))
         await stack.wait_for("GET", stack.url("ingress", "/api/healthz"), 200)
