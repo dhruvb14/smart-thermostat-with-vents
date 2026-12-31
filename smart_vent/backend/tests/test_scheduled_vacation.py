@@ -345,6 +345,25 @@ async def test_expiry_rechecks_under_the_lock():
 
 
 @pytest.mark.asyncio
+async def test_expiry_honours_a_return_extended_while_it_waited_for_the_lock():
+    """The trip is extended while the expiry sweep waits for the lock: the
+    re-check under the lock sees the new, later return and leaves vacation on."""
+    sched = await _sched(T_A)
+    await sched.set_vacation_mode(True, NOW + timedelta(hours=1))
+    _clear_resets(sched)
+    later = NOW + timedelta(hours=2)
+    extended = NOW + timedelta(days=3)
+    async with sched._vacation_lock:
+        task = asyncio.ensure_future(sched._check_vacation_expiry(now=later))
+        await asyncio.sleep(0)
+        sched._vacation_return_at = extended  # the extension, applied while we hold the lock
+    await task
+    assert sched.get_vacation_state() == "active"
+    assert sched._vacation_return_at == extended
+    assert _reset_targets(sched) == set(), "nothing was taken off hold"
+
+
+@pytest.mark.asyncio
 async def test_expiry_resets_only_thermostats_still_on_hold():
     sched = await _sched(T_A, T_B)
     tc_b = await db.get_thermostat_config(sched._db_conn, T_B)

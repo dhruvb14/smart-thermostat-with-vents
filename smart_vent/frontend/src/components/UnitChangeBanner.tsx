@@ -28,7 +28,6 @@ export default function UnitChangeBanner() {
   if (!visible) return null;
 
   const handleRestart = async () => {
-    if (restarting) return;
     setRestarting(true);
     try {
       await restartApp();
@@ -38,7 +37,6 @@ export default function UnitChangeBanner() {
   };
 
   const handleDismiss = async () => {
-    if (dismissing) return;
     setDismissing(true);
     try {
       await ackUnitChange();

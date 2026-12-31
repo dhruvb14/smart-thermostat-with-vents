@@ -274,11 +274,22 @@ describe("Logs page (one day at a time)", () => {
     expect(await screen.findByRole("button", { name: "Mon Nov 9: 10 events" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
     await screen.findByRole("heading", { name: "Sunday, Nov 8" });
+    // Stepping back inside the strip leaves the strip where it is.
+    expect(screen.getByRole("button", { name: "Mon Nov 9: 10 events" })).toBeInTheDocument();
 
-    // Stepping past the strip's left edge drags the strip along with it.
+    // Stepping past the strip's LEFT edge drags the strip back with it: from
+    // its first day (Oct 27) to Oct 26, after which the strip is the 14 days
+    // ending Nov 8 and Nov 9 has dropped off its right end.
+    fireEvent.click(screen.getByRole("button", { name: "Tue Oct 27: 10 events" }));
+    await screen.findByRole("heading", { name: "Tuesday, Oct 27" });
+    expect(screen.queryByRole("button", { name: "Mon Oct 26: 10 events" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
-    expect(await screen.findByRole("heading", { name: "Saturday, Nov 7" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Sat Nov 7: 10 events" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Monday, Oct 26" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: "Mon Oct 26: 10 events" })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sun Nov 8: 10 events" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mon Nov 9: 10 events" })).not.toBeInTheDocument();
 
     // And the strip pages forward again, back to today.
     fireEvent.click(screen.getByRole("button", { name: "Newer days" }));

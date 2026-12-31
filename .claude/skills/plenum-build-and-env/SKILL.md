@@ -91,8 +91,8 @@ python -m pytest backend/tests/test_units.py backend/tests/test_addon_config.py 
 
 - `--no-cov` matters for subsets: `pyproject.toml` sets
   `addopts = "--cov=backend --cov-report=term-missing"` and
-  `fail_under = 96.7` (repo file is the source of truth — check it before
-  quoting a number), so a partial run without `--no-cov` fails the coverage
+  `fail_under = 100` (Issue #821; repo file is the source of truth — check it
+  before quoting a number), so a partial run without `--no-cov` fails the coverage
   gate even when every test passes.
 - Full suite: `python -m pytest backend/tests/ -v` from `smart_vent/`.
 - History note: `tests/test_routes_helpers.py` (named in pre-2026-07-05
@@ -137,10 +137,9 @@ exact names, several are commonly misguessed:
 Smoke test (re-verified 2026-09-01: `npx vitest run src/contexts.test.ts` —
 17 tests pass).
 Coverage thresholds live in `vite.config.ts` `test.coverage.thresholds`
-(four ratcheted values, recalibrated for Vitest 4's v8 remapping; as of
-2026-09-01 these are lines 94.2 / functions 91.3 / branches 79.9 / statements
-92.0 — repo file is authoritative, they get ratcheted upward periodically;
-threshold table of record: `plenum-validation-and-qa` §6).
+(all four at 100 since Issue #821, measured over every file under `src/` via
+`coverage.include`; repo file is authoritative; threshold table of record:
+`plenum-validation-and-qa` §6).
 
 ### Vite dev server: port and proxies
 
@@ -357,7 +356,7 @@ defaults to metric, so `target_temp: 70` was read as 70 °C).
 - [ ] **PyYAML is not a dependency.** Do not `import yaml` anywhere.
 - [ ] New Python dep (runtime or test) → `pyproject.toml` only
       (`[project]` deps or `dev` extra). CI picks it up automatically.
-- [ ] Pytest subset without `--no-cov` → coverage gate (96.7%) fails a
+- [ ] Pytest subset without `--no-cov` → coverage gate (100%) fails a
       passing subset because `addopts` always enables `--cov`.
 - [ ] Frontend `npm ci`/`npm run build`/`vitest` on Node < 22.22 → not a hard
       failure (no `engine-strict`), but `react-router@8` declares

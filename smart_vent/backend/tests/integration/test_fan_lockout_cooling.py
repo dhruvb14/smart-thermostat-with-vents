@@ -424,6 +424,36 @@ async def test_a_cooling_run_goes_past_the_trial_until_it_levels_out(client, fak
 
 
 @pytest.mark.asyncio
+async def test_the_trial_verdict_compares_against_the_trend_before_the_run(
+    client, fake_ha, tick
+) -> None:
+    """With a recorded trend from before the run, the start event and the
+    trial's "is working" verdict both state it (#805): Room A was warming at
+    +0.100 °F/min before the fan came on, and cools at -0.030 °F/min with it."""
+    await _lockout_zone(client, fake_ha, tick)
+    fan = _engine(client).fan
+    room_a = await _room_a(client)
+    fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=8), {room_a.id: 73.2}))
+    await tick()
+    assert fan.run is not None and fan.run.kind == LOCKOUT
+    # The seeded reading is 8 min old when the test starts; the tick's own
+    # run time lengthens that a little, so allow a few seconds' slack.
+    assert fan._trial.rooms[room_a.id].pre_rate == pytest.approx(0.1, abs=1e-3)
+    events = await _fan_events(client)
+    start = next(e for e in events if e.startswith("Fan cooling started"))
+    assert start.endswith("Room A 74.0°F (target 70.0°F, trend +0.100°F/min)"), start
+    _age_run(client, 20)
+    await _set_temp(fake_ha, "Room A", 73.4)
+    await tick()
+    assert fan._trial.passed
+    assert (
+        f"Fan cooling on {THERMO} is working — the rooms dropped 0.60°F in 20 min "
+        "(-0.030°F/min with the fan on, +0.100°F/min before); running on until they "
+        "reach target or have not dropped for 10 min"
+    ) in await _fan_events(client)
+
+
+@pytest.mark.asyncio
 async def test_a_window_with_no_reading_ends_the_run(client, fake_ha, tick) -> None:
     await _run_started(client, fake_ha, tick)
     fan = _engine(client).fan
@@ -744,6 +774,24 @@ async def test_scenario_lockout_lifts_with_the_rooms_no_longer_calling(
     await tick()
     assert await _ended(client) == "the cooling lockout lifted: outdoor 50.0°F"
     assert _engine(client).cycle_state.value == "idle"
+
+
+@pytest.mark.asyncio
+async def test_scenario_outdoor_sensor_lost_with_the_rooms_no_longer_calling(
+    client, fake_ha, tick
+) -> None:
+    """The lockout fails open when the outdoor reading is lost, so it no
+    longer refuses a cycle: the fan run ends and says why, and with no room
+    calling no cycle starts."""
+    await _run_started(client, fake_ha, tick)
+    await _set_temp(fake_ha, "Room A", 70.4)
+    await tick()
+    assert _engine(client).fan.run is not None, "still above target, still locked out"
+    fake_ha.seed_state(OUTDOOR, "unavailable", {})
+    await tick()
+    assert await _ended(client) == "the cooling lockout lifted: no outdoor reading"
+    assert _engine(client).cycle_state.value == "idle"
+    assert _fan_mode(fake_ha) == "auto"
 
 
 @pytest.mark.asyncio

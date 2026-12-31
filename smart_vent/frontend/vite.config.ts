@@ -28,21 +28,20 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
-      exclude: ["node_modules/", "dist/", "src/test/setup.ts"],
-      // Thresholds calibrated for Vitest 4's v8 AST-aware coverage remapping,
-      // which is more accurate (and reports lower) than the v3 v8-to-istanbul
-      // remapping these were originally tuned against.
-      // Ratcheted to just below the measured coverage so the suite can never
-      // silently drift back. Measured 99.95 / 100 / 99.20 / 99.57 over two
-      // consecutive full runs (identical both times).
-      // Every remaining gap is enumerated in the PR that set these; they are
-      // defensive fallbacks and unreachable-in-jsdom paths, not untested
-      // behaviour. Raise these when coverage rises; never lower them.
+      // Every source file counts, including ones no test imports: without
+      // `include`, Vitest reports only the files a test happened to load, so an
+      // untested module (main.tsx was one) never entered the denominator.
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/vite-env.d.ts"],
+      // 100% on every metric, no tolerance (Issue #821). A new uncovered line,
+      // branch or function fails the run. Close the gap with a test that
+      // asserts behaviour, or remove the code if it cannot run; never add an
+      // ignore comment (tests/test_coverage_gates.py fails on one).
       thresholds: {
-        lines: 99.9,
-        functions: 99.9,
-        branches: 99.1,
-        statements: 99.5,
+        lines: 100,
+        functions: 100,
+        branches: 100,
+        statements: 100,
       },
     },
   },

@@ -36,8 +36,9 @@ export default function MqttBridgeCard() {
     return () => clearInterval(timer);
   }, [refresh]);
 
+  if (!status) return null;
+
   const toggle = async () => {
-    if (!status) return;
     setBusy(true);
     try {
       await setMqttEnabled(!status.enabled);
@@ -46,8 +47,6 @@ export default function MqttBridgeCard() {
       setBusy(false);
     }
   };
-
-  if (!status) return null;
 
   const running = status.enabled && status.connected;
   const dotColor = running ? "var(--green)" : status.enabled ? "var(--orange)" : "var(--red)";

@@ -96,10 +96,11 @@ omit = ["backend/tests/*"]
 # Combined statements+branches. The separate per-metric floors live in
 # .github/workflows/lint.yml, because coverage.py's fail_under is a single
 # number and a branch regression can otherwise hide behind a statement gain.
-# Measured 99.95 over two consecutive full runs. The four remaining gaps are
-# enumerated in the PR that set this and are provably unreachable defensive
-# code. Raise this when coverage rises; never lower it.
-fail_under = 99.9
+# 100, no tolerance (Issue #821): one uncovered statement or branch fails the
+# run. Close a gap with a test that asserts behaviour, or remove the code if it
+# cannot run; never add a `pragma: no cover` (tests/test_coverage_gates.py
+# fails on one).
+fail_under = 100
 show_missing = true
 precision = 2
 # There is no `exclude_also`/`exclude_lines` list, deliberately. Both

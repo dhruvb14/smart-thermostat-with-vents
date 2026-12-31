@@ -212,8 +212,16 @@ Every time the UI shows or accepts is in the **house's** zone (add-on `timezone`
 ```bash
 cd smart_vent && python -m pytest backend/tests/ -v
 ```
-Coverage threshold: **99.9%** (`pyproject.toml` `fail_under = 99.9`). Subset runs
-need `--no-cov` or the gate fails the partial run.
+Coverage threshold: **100%, no tolerance** (Issue #821): `pyproject.toml`
+`fail_under = 100` with branch coverage on, plus 100.0 statement and branch floors
+in `lint.yml`. Subset runs need `--no-cov` or the gate fails the partial run.
+One uncovered statement or branch fails CI. Close a gap with a test that asserts
+behaviour (a returned value, a stored row, a logged message, a call's arguments),
+never one that merely executes the line; if the code cannot run, remove or
+restructure it and say why in the PR. No `# pragma: no cover`:
+`tests/test_coverage_gates.py` fails on one (the single allow-listed exception
+is the `TYPE_CHECKING` import in `engine/fan_controller.py`) and on any loosened
+gate.
 
 **Test patterns:**
 - Unit tests for pure helpers: `tests/test_units.py` (TestToF, TestDeltaToF, TestFromF, TestFromFDelta)
@@ -230,7 +238,11 @@ need `--no-cov` or the gate fails the partial run.
 cd smart_vent/frontend && npx vitest run
 npx vitest run --coverage   # also checks thresholds
 ```
-Coverage thresholds (in `vite.config.ts`): lines 94.2, functions 91.3, branches 79.9, statements 92.0.
+Coverage thresholds (in `vite.config.ts`): **100** lines, functions, branches and statements,
+no tolerance (Issue #821). `coverage.include` is `src/**/*.{ts,tsx}`, so a source
+file no test imports still counts (it reports 0%). Same rules as the backend: no
+`istanbul`/`v8`/`c8 ignore` comments (`test_coverage_gates.py` scans `src/`), and a
+gap is closed by a behavioural test or by removing code that cannot run.
 
 **Test patterns:**
 - Celsius mode: wrap with `<UnitContext.Provider value={buildUnitContext("C")}>`

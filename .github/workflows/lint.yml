@@ -105,18 +105,17 @@ jobs:
       # pyproject's `fail_under` (enforced by pytest via addopts) gates the
       # COMBINED statements+branches number. That single figure lets a branch
       # regression hide behind a statement gain, so pin each metric separately
-      # here. Ratchet all three together, never down: they are the floor that
-      # stops the suite silently rotting between features.
+      # here. All three sit at 100 (Issue #821) and must stay there:
+      # backend/tests/test_coverage_gates.py fails if any is lowered.
       - name: Enforce per-metric coverage floors
         run: |
           python -m coverage json -o coverage.json
           python - <<'PY'
           import json, sys
 
-          # Measured 99.98 statements / 99.85 branches over two consecutive
-          # full runs. Ratchet these up as coverage rises; never down.
-          STATEMENT_FLOOR = 99.90
-          BRANCH_FLOOR = 99.75
+          # 100% each, no tolerance (Issue #821).
+          STATEMENT_FLOOR = 100.0
+          BRANCH_FLOOR = 100.0
 
           t = json.load(open("coverage.json"))["totals"]
           stmt = 100.0 * t["covered_lines"] / t["num_statements"]
@@ -146,7 +145,7 @@ jobs:
       # do not pin it tight to the current number.
       - name: Enforce test-count tripwire
         run: |
-          MIN=2300
+          MIN=3150
           COUNT=$(grep -oE '[0-9]+ passed' coverage_output.txt | tail -1 | grep -oE '[0-9]+')
           if [ -z "$COUNT" ]; then
             echo "could not parse a test count from coverage_output.txt"; exit 1
@@ -213,7 +212,7 @@ jobs:
       # Headroom below current is deliberate so consolidation stays possible.
       - name: Enforce test-count tripwire
         run: |
-          MIN=900
+          MIN=1200
           COUNT=$(grep -oE 'Tests +[0-9]+ passed' coverage_output.txt | tail -1 | grep -oE '[0-9]+')
           if [ -z "$COUNT" ]; then
             echo "could not parse a test count from coverage_output.txt"; exit 1
