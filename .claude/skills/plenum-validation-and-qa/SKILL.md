@@ -345,7 +345,7 @@ Rules of the house:
    (`TestToF` style) for pure functions.
 2. Run scoped: `cd smart_vent && python -m pytest backend/tests/test_<topic>.py --no-cov -q` (venv active; setup → `plenum-build-and-env`).
 3. Before pushing, run the full suite *with* coverage (drop `--no-cov`) —
-   the 96.7% gate is on the whole run.
+   the 100% gate (Issue #821) is on the whole run.
 4. New test-only dependency? Add to `[project.optional-dependencies] dev` in
    `smart_vent/pyproject.toml` (CI installs `pip install ".[dev]"`). Never PyYAML.
 

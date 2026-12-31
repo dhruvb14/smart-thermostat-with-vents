@@ -436,7 +436,9 @@ async def test_the_trial_verdict_compares_against_the_trend_before_the_run(
     fan._temp_history.append((datetime.now(UTC) - timedelta(minutes=8), {room_a.id: 73.2}))
     await tick()
     assert fan.run is not None and fan.run.kind == LOCKOUT
-    assert fan._trial.rooms[room_a.id].pre_rate == pytest.approx(0.1, abs=1e-4)
+    # The seeded reading is 8 min old when the test starts; the tick's own
+    # run time lengthens that a little, so allow a few seconds' slack.
+    assert fan._trial.rooms[room_a.id].pre_rate == pytest.approx(0.1, abs=1e-3)
     events = await _fan_events(client)
     start = next(e for e in events if e.startswith("Fan cooling started"))
     assert start.endswith("Room A 74.0°F (target 70.0°F, trend +0.100°F/min)"), start

@@ -43,7 +43,9 @@ def _pyproject() -> dict:
 
 
 def _backend_sources() -> list[Path]:
-    return sorted(p for p in BACKEND.rglob("*.py") if "tests" not in p.relative_to(BACKEND).parts)
+    # Mirrors pyproject's `omit = ["backend/tests/*"]`: only the top-level
+    # tests/ directory is left out.
+    return sorted(p for p in BACKEND.rglob("*.py") if p.relative_to(BACKEND).parts[0] != "tests")
 
 
 def _frontend_sources() -> list[Path]:
@@ -52,7 +54,8 @@ def _frontend_sources() -> list[Path]:
         for p in FRONTEND_SRC.rglob("*")
         if p.suffix in (".ts", ".tsx")
         and not re.search(r"\.test\.tsx?$", p.name)
-        and "test" not in p.relative_to(FRONTEND_SRC).parts
+        # Mirrors vite.config.ts's `src/test/**` exclude: top-level only.
+        and p.relative_to(FRONTEND_SRC).parts[0] != "test"
     )
 
 
@@ -70,7 +73,7 @@ def test_the_scanners_see_the_source_trees() -> None:
     assert BACKEND / "engine" / "cycle_engine.py" in _backend_sources()
     assert FRONTEND_SRC / "App.tsx" in _frontend_sources()
     assert FRONTEND_SRC / "main.tsx" in _frontend_sources()
-    assert not any("tests" in p.parts for p in _backend_sources())
+    assert not any(p.relative_to(BACKEND).parts[0] == "tests" for p in _backend_sources())
     assert not any(p.name.endswith((".test.ts", ".test.tsx")) for p in _frontend_sources())
 
 
