@@ -32,7 +32,7 @@ relative to the repo root unless absolute.
 
 | Mode | Start command | HA credentials | Web UI | Data dir (`DATA_DIR`) |
 |---|---|---|---|---|
-| HA add-on (recommended) | Supervisor **Start** button | automatic (`SUPERVISOR_TOKEN` → `http://supervisor/core`) | **Open Web UI** (ingress); optional host port 8099 | `/config` in-container (add-on config share) |
+| HA add-on (recommended) | Supervisor **Start** button | automatic (`SUPERVISOR_TOKEN` → `http://supervisor/core`) | **Open Web UI** (ingress, internal port 8098); optional host port 8099 | `/config` in-container (add-on config share) |
 | Docker standalone | `docker run` (below) | `-e HA_URL` + `-e HA_TOKEN` (long-lived token) | `http://localhost:8099` | **must** set `-e DATA_DIR=/data` + `-v …:/data` (see trap) |
 | Local dev | `python -m backend.main` from `smart_vent/` | `.env` at repo root (`HA_URL`, `HA_TOKEN`) | `http://localhost:8099` (or `PORT`) | `.env`'s `DATA_DIR` (sample: `./data`, i.e. `smart_vent/data/`) |
 
@@ -60,7 +60,7 @@ Install (README "Installation" Option A):
 3. **Configuration** tab → set `timezone`. No token/URL needed — `run.sh` uses
    `SUPERVISOR_TOKEN` and the `http://supervisor/core` proxy automatically
    (`smart_vent/run.sh:78-104`).
-4. **Start** → open via **Open Web UI** (ingress, `ingress_port: 8099`).
+4. **Start** → open via **Open Web UI** (ingress, `ingress_port: 8098` since #817).
 
 ### Configuration-tab options (`config.yaml` `options:`/`schema:`)
 
@@ -263,6 +263,15 @@ Take a backup before any risky config change, restore, or version upgrade.
 |---|---|---|
 | 8099 | Web UI + REST (`/api/*`) + WS (`/ws`) + Swagger (`/api/docs`) | Add-on: HA ingress always; direct host port only if you map `8099/tcp` in the Network section (default `null` = ingress-only). Docker: `-p 8099:8099`. |
 | 9099 | MCP server (Streamable HTTP) at path **`/mcp`** | Default unmapped (`config.yaml` `ports: 9099/tcp: null`). Runs inside the same process (`main.py` `_start_mcp_server`, uvicorn) — no separate program. |
+| 8098 | Ingress + in-process loopback (MCP tool dispatch, MQTT bridge), always HTTP (#817) | `ingress_port: 8098`, never published. Binds `0.0.0.0` under a Supervisor, `127.0.0.1` otherwise (`main.py` `internal_host`). |
+
+**HTTPS (#817).** Settings → HTTPS switches 8099 **and** 9099 to TLS together
+(`docs/https.md`). Turning it on starts a 5-minute trial stored in
+`system_settings.https_trial_until`; Keep HTTPS must be pressed from the HTTPS
+address or Plenum rolls back to HTTP, also across a restart. Ingress (8098) is
+untouched, so on HAOS the sidebar always works. Recovery on Docker if you are
+stuck: wait 5 minutes for the rollback, or set `https_enabled` to `"0"` in
+`app.db` and restart.
 
 Attaching an MCP client (doc of record: `docs/mcp.md`) needs three things now
 that #373 has shipped — **toggle, port, and (usually) a token**:

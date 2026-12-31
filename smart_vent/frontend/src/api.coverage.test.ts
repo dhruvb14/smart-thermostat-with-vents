@@ -71,6 +71,29 @@ describe("uncovered endpoints", () => {
     expect(result).toEqual({ mqtt_enabled: false });
   });
 
+  it("getHttpsStatus reads the HTTPS setting (#817)", async () => {
+    ok({ enabled: false });
+    await api.getHttpsStatus();
+    expect(calledUrl()).toBe("/api/settings/https");
+  });
+
+  it("setHttps posts the toggle with both paths (#817)", async () => {
+    ok({ enabled: true });
+    await api.setHttps(true, "/ssl/fullchain.pem", "/ssl/privkey.pem");
+    expect(calledUrl()).toBe("/api/settings/https");
+    expect(calledInit().method).toBe("POST");
+    expect(calledInit().body).toBe(
+      JSON.stringify({ enabled: true, certfile: "/ssl/fullchain.pem", keyfile: "/ssl/privkey.pem" })
+    );
+  });
+
+  it("confirmHttps posts Keep HTTPS (#817)", async () => {
+    ok({ enabled: true });
+    await api.confirmHttps();
+    expect(calledUrl()).toBe("/api/settings/https/confirm");
+    expect(calledInit().method).toBe("POST");
+  });
+
   it("seedDemoMetrics posts an empty body to the dev-mode seeder (#442)", async () => {
     ok({
       seeded_cycles: 40,

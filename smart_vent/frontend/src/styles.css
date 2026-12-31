@@ -1490,6 +1490,26 @@ tr:hover td {
   }
 }
 
+/* HTTPS card (#817): the 5-minute confirm-or-roll-back trial panel. */
+.https-trial {
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--orange);
+  border-radius: 8px;
+  background: var(--orange-light);
+  font-size: 0.9rem;
+}
+.https-trial p {
+  margin: 0 0 0.5rem;
+}
+.https-trial .btn {
+  margin-top: 0.25rem;
+}
+/* Long paths and docker flags must wrap on a phone instead of overflowing. */
+.https-setup code {
+  overflow-wrap: anywhere;
+}
+
 /* ── Misc ── */
 .empty-state {
   text-align: center;

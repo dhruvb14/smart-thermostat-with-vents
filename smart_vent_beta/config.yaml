@@ -10,7 +10,11 @@ arch:
   - amd64
 init: false
 ingress: true
-ingress_port: 8099
+# Ingress has its own internal port that always speaks HTTP (the Supervisor's
+# ingress proxy only speaks HTTP), so the published web UI port 8099 can switch
+# to HTTPS from Plenum's Settings page without breaking the sidebar panel
+# (#817). 8098 is never published to the host.
+ingress_port: 8098
 panel_icon: mdi:thermostat
 panel_title: Plenum (Beta)
 homeassistant_api: true
@@ -114,6 +118,12 @@ services:
   - mqtt:want
 environment:
   DATA_DIR: /config
+# ssl and share are mapped read-only so the HTTPS setting (#817) can read a
+# certificate: the Let's Encrypt add-on writes /ssl/fullchain.pem and
+# /ssl/privkey.pem, and /share covers a cert kept anywhere else HA can reach.
+# The Supervisor only maps these fixed folders; it cannot mount any host path.
 map:
   - data
   - addon_config:rw
+  - ssl
+  - share

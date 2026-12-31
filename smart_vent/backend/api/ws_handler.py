@@ -10,7 +10,7 @@ import json
 import logging
 import weakref
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +35,14 @@ class WSManager:
             self._clients.discard(ws)
             log.info("WS client disconnected (total=%d)", len(self._clients))
         return ws
+
+    async def close_all(self) -> None:
+        """Close every client so it reconnects (used after an HTTP/HTTPS swap)."""
+        for ws in list(self._clients):
+            try:
+                await ws.close(code=WSCloseCode.GOING_AWAY)
+            except Exception:
+                log.debug("WS close failed during close_all", exc_info=True)
 
     async def broadcast(self, event_type: str, payload: dict) -> None:
         """Push an event to all connected clients."""

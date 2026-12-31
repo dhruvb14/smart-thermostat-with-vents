@@ -72,7 +72,9 @@ export default function McpServerCard() {
 
         <dt>Connect</dt>
         <dd>
-          Point your MCP client at <code>http://&lt;host&gt;:9099/mcp</code>.
+          Point your MCP client at <code>http://&lt;host&gt;:9099/mcp</code>, or{" "}
+          <code>https://&lt;host&gt;:9099/mcp</code> once HTTPS is on (see <strong>HTTPS</strong>{" "}
+          below).
         </dd>
 
         <dt>Authentication</dt>

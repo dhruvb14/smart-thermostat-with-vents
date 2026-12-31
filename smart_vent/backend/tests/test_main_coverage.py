@@ -793,6 +793,7 @@ class TestMainLifecycle:
         monkeypatch.setattr(main_mod, "DATA_DIR", str(tmp_path))
         monkeypatch.setattr(main_mod, "DB_PATH", str(tmp_path / "app.db"))
         monkeypatch.setattr(main_mod, "PORT", 0)  # ephemeral port
+        monkeypatch.setattr(main_mod, "INGRESS_PORT", 0)
         monkeypatch.setattr(main_mod, "build_ha_client", lambda: fake_ha)
         mcp_sentinel = ("server", "task", "session")
         start_mcp = AsyncMock(return_value=mcp_sentinel)

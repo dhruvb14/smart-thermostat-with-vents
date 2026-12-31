@@ -17,6 +17,7 @@ import hmac
 import logging
 import os
 import secrets
+import ssl
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 from dotenv import load_dotenv
 
-from . import auth, db, oidc, scopes, session, tz
+from . import auth, db, oidc, scopes, session, tls, tz
 from .api.openapi import setup_openapi
 from .api.routes import routes
 from .api.ws_handler import WSManager
@@ -53,6 +54,12 @@ log = logging.getLogger(__name__)
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "app.db")
 PORT = int(os.environ.get("PORT", 8099))
+# Internal, always-HTTP port for Home Assistant ingress (config.yaml
+# `ingress_port`) and the in-process loopback callers (MCP tool dispatch, the
+# MQTT bridge). Kept apart from PORT so the published web UI port can switch to
+# HTTPS without breaking the HA sidebar panel, whose proxy only speaks HTTP
+# (Issue #817). Never published to the host.
+INGRESS_PORT = int(os.environ.get("INGRESS_PORT", 8098))
 # Dedicated port for the HTTP MCP server (native ASGI). Exposed via config.yaml
 # `ports:` like the web UI; the endpoint is gated by the `mcp_enabled` toggle.
 MCP_PORT = int(os.environ.get("MCP_PORT", 9099))
@@ -361,6 +368,13 @@ def build_app(
     # without touching the app's own mapping.
     app["mqtt"] = {"config": None, "bridge": None}
 
+    async def _log_tls_event(level: str, message: str, details: dict | None) -> None:
+        await event_logger.log(level, "system", message, details)
+
+    # HTTPS on the direct ports (Issue #817). The manager owns the setting and
+    # its trial deadline; main() wires it to the listeners it may restart.
+    app["tls"] = tls.TlsManager(scheduler.get_db, _log_tls_event)
+
     app.add_routes(routes)
     app.router.add_get("/ws", ws_manager.handle)
 
@@ -445,6 +459,72 @@ def build_app(
     return app
 
 
+def internal_host(app: web.Application) -> str:
+    """Bind address for the ingress/loopback port.
+
+    Under a Supervisor it must be reachable over the hassio network; with no
+    Supervisor nothing but our own process uses it, so loopback only.
+    """
+    return "0.0.0.0" if app.get("supervisor_ip") else "127.0.0.1"
+
+
+class DirectListeners:
+    """The two published ports: web UI (``PORT``) and MCP (``MCP_PORT``).
+
+    Both serve HTTP or, with an SSLContext, HTTPS (Issue #817). ``apply``
+    restarts them on a new protocol; it is what the TLS manager calls when
+    HTTPS is turned on, rolled back, or turned off.
+    """
+
+    def __init__(self, app: web.Application, runner: web.AppRunner, port: int = PORT) -> None:
+        self._app = app
+        self._runner = runner
+        self._port = port
+        self._site: web.TCPSite | None = None
+        self._mcp: tuple[Any, asyncio.Task, aiohttp.ClientSession] | None = None
+
+    async def start(self, ctx: ssl.SSLContext | None) -> None:
+        self._site = web.TCPSite(self._runner, "0.0.0.0", self._port, ssl_context=ctx)
+        await self._site.start()
+        log.info(
+            "Web UI listening on port %d over %s",
+            self._port,
+            "HTTPS" if ctx is not None else "HTTP",
+        )
+        self._mcp = await _start_mcp_server(self._app, ctx)
+
+    async def stop(self) -> None:
+        if self._mcp is not None:
+            await _stop_mcp_server(*self._mcp)
+            self._mcp = None
+        if self._site is not None:
+            await self._site.stop()
+            self._site = None
+
+    def _close_direct_connections(self) -> None:
+        """Close kept-alive connections accepted on the direct port.
+
+        Stopping a site only closes its listening socket, so a client holding a
+        keep-alive connection would go on talking the old protocol, plain HTTP
+        included, after HTTPS was turned on. Each is closed once its current
+        request is answered. Ingress connections (other port) are left alone.
+        """
+        server = self._runner.server
+        for handler in list(server.connections if server is not None else ()):
+            transport = handler.transport
+            sockname = transport.get_extra_info("sockname") if transport is not None else None
+            if isinstance(sockname, tuple) and len(sockname) >= 2 and sockname[1] == self._port:
+                handler.close()
+
+    async def apply(self, ctx: ssl.SSLContext | None) -> None:
+        await self.stop()
+        await self.start(ctx)
+        self._close_direct_connections()
+        # Live WebSockets on the old protocol would otherwise linger; closing
+        # them makes every browser reconnect on whatever is now being served.
+        await self._app["ws_manager"].close_all()
+
+
 async def main() -> None:
     os.makedirs(DATA_DIR, exist_ok=True)
     _migrate_db_filename(DATA_DIR)
@@ -454,19 +534,24 @@ async def main() -> None:
     log.info("Starting Plenum on port %d — binding immediately", PORT)
     runner = web.AppRunner(app)
     await runner.setup()  # runs on_startup → scheduler is started after this
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
+    host = internal_host(app)
+    await web.TCPSite(runner, host, INGRESS_PORT).start()
+    log.info("Ingress/loopback listening on %s:%d over HTTP", host, INGRESS_PORT)
 
-    mcp_ctx = await _start_mcp_server(app)
+    tls_manager: tls.TlsManager = app["tls"]
+    listeners = DirectListeners(app, runner)
+    await listeners.start(await tls_manager.boot())
+    tls_manager.start(listeners.apply)
+
     mqtt_ctx = await _start_mqtt_bridge(app)
 
     try:
         await asyncio.Event().wait()
     finally:
+        await tls_manager.stop()
         if mqtt_ctx is not None:
             await _stop_mqtt_bridge(*mqtt_ctx)
-        if mcp_ctx is not None:
-            await _stop_mcp_server(*mcp_ctx)
+        await listeners.stop()
         await runner.cleanup()
 
 
@@ -534,7 +619,9 @@ async def _start_mqtt_bridge(
         scheduler = app["scheduler"]
         bridge = MqttBridge(
             config,
-            build_loopback_dispatch(session, f"http://127.0.0.1:{PORT}", app["internal_token"]),
+            build_loopback_dispatch(
+                session, f"http://127.0.0.1:{INGRESS_PORT}", app["internal_token"]
+            ),
             connection_factory(config),
             is_enabled=scheduler.get_mqtt_enabled,
         )
@@ -580,6 +667,7 @@ async def validate_mcp_bearer(scheduler: Scheduler, token: str) -> str | None:
 
 async def _start_mcp_server(
     app: web.Application,
+    ssl_context: ssl.SSLContext | None = None,
 ) -> tuple[Any, asyncio.Task, aiohttp.ClientSession] | None:
     """Launch the HTTP MCP server (uvicorn) on ``MCP_PORT`` as a background task.
 
@@ -593,7 +681,7 @@ async def _start_mcp_server(
         import uvicorn
 
         session = aiohttp.ClientSession()
-        base_url = f"http://127.0.0.1:{PORT}"
+        base_url = f"http://127.0.0.1:{INGRESS_PORT}"
         scheduler = app["scheduler"]
         asgi_app = build_mcp_asgi_app(
             app,
@@ -611,13 +699,24 @@ async def _start_mcp_server(
             log_level="warning",
             access_log=False,
             lifespan="on",
+            # A long-lived MCP stream must not hold up an HTTP <-> HTTPS swap.
+            timeout_graceful_shutdown=3,
         )
+        if ssl_context is not None:
+            # Serve TLS from the context the TLS manager owns, so a renewed
+            # certificate loaded into it reaches new handshakes here too.
+            config.load()
+            config.ssl = ssl_context
         server = uvicorn.Server(config)
         # We manage shutdown ourselves; don't let uvicorn grab the process
         # signal handlers out from under aiohttp.
         server.install_signal_handlers = lambda: None  # type: ignore[attr-defined]
         task = asyncio.create_task(server.serve())
-        log.info("HTTP MCP server listening on port %d at /mcp (toggle-gated)", MCP_PORT)
+        log.info(
+            "MCP server listening on port %d at /mcp over %s (toggle-gated)",
+            MCP_PORT,
+            "HTTPS" if ssl_context is not None else "HTTP",
+        )
         return server, task, session
     except Exception:
         log.exception("Failed to start HTTP MCP server — continuing without it")

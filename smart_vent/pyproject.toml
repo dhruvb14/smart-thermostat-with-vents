@@ -24,6 +24,9 @@ dependencies = [  # runtime deps (floors bumped by the Dependabot roll-ups)
     "marshmallow>=4.3.0,<5.0",
     "marshmallow-dataclass>=8.7.1",
     "certifi",
+    # Reads the HTTPS certificate's names and expiry for the Settings card (#817).
+    # Already present as an Authlib dependency; listed because tls.py imports it.
+    "cryptography>=46.0.0",
     # OIDC single sign-on for the web UI (#464). Authlib supplies the OAuth
     # primitives (CSPRNG state/nonce/PKCE verifier + S256 challenge); joserfc —
     # the maintained successor to the deprecated authlib.jose submodule — does the

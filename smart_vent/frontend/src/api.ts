@@ -417,6 +417,8 @@ const _ingressMatch =
     ? location.pathname.match(/^(\/api\/hassio_ingress\/[^/]+)/)
     : null;
 const BASE = _ingressMatch ? _ingressMatch[1] : "";
+/** True when the UI is being served through Home Assistant ingress. */
+export const isIngress = BASE !== "";
 
 // ---------------------------------------------------------------------------
 // Base fetch helper
@@ -827,6 +829,46 @@ export const setMqttEnabled = (mqtt_enabled: boolean) =>
     method: "POST",
     body: JSON.stringify({ mqtt_enabled }),
   });
+// --- HTTPS on the direct ports (#817) ---
+export interface HttpsCertificate {
+  subject: string;
+  names: string[];
+  /** ISO-8601 instant the certificate expires. */
+  not_after: string;
+  expires_soon: boolean;
+}
+/**
+ * The HTTPS setting for the web UI (8099) and MCP (9099) ports, which always
+ * switch together. `trial_until` is set during the 5-minute confirm-or-roll-back
+ * trial; `request_secure` says whether THIS request arrived over HTTPS, the only
+ * place Keep HTTPS counts. Host ports come from the Supervisor (null on Docker
+ * or when a port is not published).
+ */
+export interface HttpsStatus {
+  enabled: boolean;
+  serving_https: boolean;
+  certfile: string;
+  keyfile: string;
+  default_certfile: string;
+  default_keyfile: string;
+  trial_until: string | null;
+  trial_seconds: number;
+  last_error: string | null;
+  certificate: HttpsCertificate | null;
+  supervisor: boolean;
+  web_host_port: number | null;
+  mcp_host_port: number | null;
+  request_secure: boolean;
+  external_url_insecure: boolean;
+}
+export const getHttpsStatus = () => api<HttpsStatus>("/api/settings/https");
+export const setHttps = (enabled: boolean, certfile: string, keyfile: string) =>
+  api<HttpsStatus>("/api/settings/https", {
+    method: "POST",
+    body: JSON.stringify({ enabled, certfile, keyfile }),
+  });
+export const confirmHttps = () =>
+  api<HttpsStatus>("/api/settings/https/confirm", { method: "POST" });
 export const getDevMode = () => api<{ dev_mode: boolean }>("/api/system/dev-mode");
 export const setDevModeApi = (dev_mode: boolean) =>
   api<{ dev_mode: boolean }>("/api/system/dev-mode", {

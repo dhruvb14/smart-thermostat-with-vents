@@ -109,6 +109,9 @@ export HA_SSL_VERIFY="${SSL_VERIFY}"
 export TZ="${TIMEZONE:-UTC}"
 export DATA_DIR="${DATA_DIR:-/config}"
 export PORT="${PORT:-8099}"
+# Internal HTTP port for HA ingress and in-process loopback calls; matches
+# config.yaml's ingress_port. Never published (#817).
+export INGRESS_PORT="${INGRESS_PORT:-8098}"
 export MCP_PORT="${MCP_PORT:-9099}"
 export TEMPERATURE_UNIT="${TEMPERATURE_UNIT}"
 export REQUIRE_AUTH="${REQUIRE_AUTH}"
