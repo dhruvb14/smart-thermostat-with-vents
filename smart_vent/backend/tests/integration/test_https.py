@@ -194,6 +194,7 @@ class TestHttpsApi:
 
         monkeypatch.setattr(mqtt_config, "supervisor_get", _get)
         body = await (await client.get("/api/settings/https")).json()
+        await client.get("/api/settings/https")  # cached: no second Supervisor call
         assert seen == ["/addons/self/info"]
         assert body["supervisor"] is True
         assert body["web_host_port"] == 18099

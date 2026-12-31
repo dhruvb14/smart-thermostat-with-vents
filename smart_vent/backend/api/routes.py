@@ -4664,16 +4664,20 @@ async def _https_status(request: web.Request) -> dict:
     manager: tls.TlsManager = request.app["tls"]
     status = manager.status()
     supervisor = bool(os.environ.get("SUPERVISOR_TOKEN"))
-    info = (
-        await asyncio.to_thread(mqtt_config.supervisor_get, "/addons/self/info")
-        if supervisor
-        else None
-    )
-    web_port, mcp_port = tls.host_ports(
-        info,
-        int(os.environ.get("PORT", 8099)),
-        int(os.environ.get("MCP_PORT", 9099)),
-    )
+    # Host-port mappings only change when the add-on restarts, and the card
+    # polls this every few seconds during a trial, so ask the Supervisor once.
+    if manager.host_ports is None:
+        info = (
+            await asyncio.to_thread(mqtt_config.supervisor_get, "/addons/self/info")
+            if supervisor
+            else None
+        )
+        manager.host_ports = tls.host_ports(
+            info,
+            int(os.environ.get("PORT", 8099)),
+            int(os.environ.get("MCP_PORT", 9099)),
+        )
+    web_port, mcp_port = manager.host_ports
     external = os.environ.get("PLENUM_EXTERNAL_URL", "")
     status.update(
         {

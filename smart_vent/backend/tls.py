@@ -175,6 +175,9 @@ class TlsManager:
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._lock = asyncio.Lock()
+        # (web UI, MCP) host ports from the Supervisor, filled in by the API on
+        # first use; they only change when the add-on restarts.
+        self.host_ports: tuple[int | None, int | None] | None = None
 
     # -- persistence --------------------------------------------------------
 
