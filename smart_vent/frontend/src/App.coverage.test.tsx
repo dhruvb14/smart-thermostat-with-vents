@@ -44,6 +44,7 @@ beforeEach(() => {
     method: "open",
   });
   vi.mocked(api.getSettings).mockResolvedValue(settings());
+  vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise(() => {}));
   vi.mocked(api.getMqttStatus).mockResolvedValue({
     enabled: false,
     configured: false,

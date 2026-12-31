@@ -431,7 +431,8 @@ occupied room.
 HA **ingress** is HA's authenticated reverse proxy for add-on UIs: the Plenum
 SPA is served through HA at a rewritten, token-protected base path rather than
 a raw port. Consequences: `config.yaml` sets `ingress: true`,
-`ingress_port: 8099`; asset URLs must be base-path-relative (issue #74 was a
+`ingress_port: 8098` (an internal HTTP-only port since #817, so the published
+8099 can switch to HTTPS); asset URLs must be base-path-relative (issue #74 was a
 blank screen from a base-path mismatch); direct port 8099 and the MCP port
 9099 are optional host mappings, blank by default. Swagger UI is self-hosted
 (no CDN) specifically to work under ingress/CSP.

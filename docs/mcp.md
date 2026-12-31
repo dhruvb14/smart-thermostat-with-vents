@@ -58,6 +58,8 @@ Once the toggle is on and the port is published, point your MCP client at:
 http://<host>:9099/mcp
 ```
 
+With **Settings → HTTPS** on, the MCP port switches to HTTPS together with the web UI, so use `https://<host>:9099/mcp` instead; there is no way to keep MCP on HTTP while the web UI uses HTTPS. See [HTTPS](./https.md).
+
 Example Claude Code / Claude Desktop config:
 
 ```json

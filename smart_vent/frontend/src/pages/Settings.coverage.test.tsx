@@ -32,6 +32,8 @@ describe("Settings — uncovered branches", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(api.listMcpTokens).mockResolvedValue([]);
+    // The HTTPS card (#817) has its own tests; keep it on its loading state here.
+    vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise(() => {}));
     vi.mocked(api.downloadBackup).mockReturnValue(undefined);
     vi.mocked(api.getMqttStatus).mockResolvedValue({
       enabled: false,
