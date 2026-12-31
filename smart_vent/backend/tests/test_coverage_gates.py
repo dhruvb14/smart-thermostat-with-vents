@@ -112,6 +112,17 @@ def test_backend_per_metric_floors_are_100() -> None:
     assert re.findall(r"^\s*BRANCH_FLOOR = (\S+)$", text, re.MULTILINE) == ["100.0"]
 
 
+def test_test_count_tripwires_were_raised_with_the_suites() -> None:
+    # The mass-deletion tripwires in lint.yml keep headroom below the current
+    # counts (consolidating tests must stay possible) but may only go up.
+    # Raised with Issue #821 to sit about 5% below the suites at the time:
+    # backend 3,325 tests, frontend 1,278.
+    text = LINT_YML.read_text(encoding="utf-8")
+    backend, frontend = (int(n) for n in re.findall(r"^\s*MIN=(\d+)$", text, re.MULTILINE))
+    assert backend >= 3150
+    assert frontend >= 1200
+
+
 def test_frontend_thresholds_are_100_on_every_metric() -> None:
     text = VITE_CONFIG.read_text(encoding="utf-8")
     block = re.search(r"thresholds:\s*\{([^}]*)\}", text)

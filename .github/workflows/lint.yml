@@ -145,7 +145,7 @@ jobs:
       # do not pin it tight to the current number.
       - name: Enforce test-count tripwire
         run: |
-          MIN=2300
+          MIN=3150
           COUNT=$(grep -oE '[0-9]+ passed' coverage_output.txt | tail -1 | grep -oE '[0-9]+')
           if [ -z "$COUNT" ]; then
             echo "could not parse a test count from coverage_output.txt"; exit 1
@@ -212,7 +212,7 @@ jobs:
       # Headroom below current is deliberate so consolidation stays possible.
       - name: Enforce test-count tripwire
         run: |
-          MIN=900
+          MIN=1200
           COUNT=$(grep -oE 'Tests +[0-9]+ passed' coverage_output.txt | tail -1 | grep -oE '[0-9]+')
           if [ -z "$COUNT" ]; then
             echo "could not parse a test count from coverage_output.txt"; exit 1
