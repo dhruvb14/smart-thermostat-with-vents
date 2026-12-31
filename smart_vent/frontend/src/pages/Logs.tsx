@@ -69,15 +69,14 @@ const AUTO_LOAD_MARGIN = "0px 0px 800px 0px";
 // produces visible duplicates (or React duplicate-key warnings). (Issue #302)
 function mergeUniqueById<T extends { id?: string | number }>(
   incoming: readonly T[],
-  existing: readonly T[],
-  where: "front" | "back"
+  existing: readonly T[]
 ): T[] {
   const seen = new Set<string | number | undefined>(
     existing.map((x) => x.id).filter((id) => id != null)
   );
   // An id-less row is never in `seen`, so it is always kept.
   const fresh = incoming.filter((x) => !seen.has(x.id));
-  return where === "front" ? [...fresh, ...existing] : [...existing, ...fresh];
+  return [...existing, ...fresh];
 }
 
 interface DaySection<T> {
@@ -112,7 +111,7 @@ function useDaySections<T extends { id?: string | number }>(
       .then((rows) =>
         patch(gen, target, (s) => ({
           ...s,
-          rows: mergeUniqueById(rows, s.rows, "back"),
+          rows: mergeUniqueById(rows, s.rows),
           hasMore: rows.length === PAGE_SIZE,
           loading: false,
         }))
@@ -410,11 +409,7 @@ function outcomeOf(log: CycleLog): { kind: OutcomeKind; label: string; color: st
   return { kind: "unknown", label: reason || "Ended", color: "gray" };
 }
 
-function triggerSummary(
-  detail: Record<string, unknown> | null,
-  fmt: (iso: string) => string
-): string {
-  if (!detail) return "";
+function triggerSummary(detail: Record<string, unknown>, fmt: (iso: string) => string): string {
   const source = detail.source as string | undefined;
   if (source === "schedule") {
     const start = detail.start_time as string | undefined;

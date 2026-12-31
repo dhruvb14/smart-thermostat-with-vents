@@ -1039,9 +1039,7 @@ function RoomConfigure({
     setConfirmTarget({ kind, id });
   };
 
-  const doRemoveConfirmedEntity = async () => {
-    if (!confirmTarget) return;
-    const { kind, id } = confirmTarget;
+  const doRemoveConfirmedEntity = async ({ kind, id }: NonNullable<typeof confirmTarget>) => {
     setConfirmTarget(null);
     if (kind === "sensor") {
       await wrap("Removing sensor…", (id) => removeSensor(room.id, id))(id);
@@ -1203,7 +1201,7 @@ function RoomConfigure({
           title={confirmTarget.kind === "sensor" ? "Remove sensor?" : "Remove presence sensor?"}
           message={`Remove ${confirmTarget.kind === "sensor" ? "sensor" : "presence sensor"} "${confirmTarget.id}" from this room?`}
           confirmLabel="Remove"
-          onConfirm={() => void doRemoveConfirmedEntity()}
+          onConfirm={() => void doRemoveConfirmedEntity(confirmTarget)}
           onCancel={() => setConfirmTarget(null)}
         />
       )}
@@ -1656,9 +1654,7 @@ export default function Rooms() {
     await Promise.all([fetchStatuses(detailed), fetchHolds(), refreshSensorHealth()]);
   };
 
-  const doDeleteRoom = async () => {
-    if (!confirmDeleteRoom) return;
-    const room = confirmDeleteRoom;
+  const doDeleteRoom = async (room: Room) => {
     setConfirmDeleteRoom(null);
     await deleteRoom(room.id);
     load();
@@ -1794,7 +1790,7 @@ export default function Rooms() {
           title="Delete room?"
           message={`Delete room "${confirmDeleteRoom.name}"? This cannot be undone.`}
           confirmLabel="Delete"
-          onConfirm={() => void doDeleteRoom()}
+          onConfirm={() => void doDeleteRoom(confirmDeleteRoom)}
           onCancel={() => setConfirmDeleteRoom(null)}
         />
       )}

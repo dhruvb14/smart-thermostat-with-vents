@@ -187,15 +187,16 @@ export function buildUnitContext(unit: "F" | "C"): UnitContextValue {
     // value the helper could itself have produced.
     const decimals = isDelta ? 2 : 1;
     const step = 10 ** -decimals;
-    let value = toD(fahrenheit);
-    // At most a few steps: the round-trip error is bounded by one ulp of the
-    // display precision, so this converges immediately or not at all.
-    for (let i = 0; i < 4; i++) {
-      const roundTripped = toS(value);
-      if (side === "min" ? roundTripped >= fahrenheit : roundTripped <= fahrenheit) return value;
-      value = parseFloat((value + (side === "min" ? step : -step)).toFixed(decimals));
-    }
-    return value;
+    const value = toD(fahrenheit);
+    const roundTripped = toS(value);
+    if (side === "min" ? roundTripped >= fahrenheit : roundTripped <= fahrenheit) return value;
+    // One step is always enough. Rounding to the display precision moves the
+    // value by at most half a step (0.05 °C = 0.09 °F absolute, 0.005 °C =
+    // 0.009 °F delta, 0.05 °F in °F mode), and the conversion back rounds to
+    // 0.005 °F, so the value one step inward converts back to the inside of
+    // the bound: a step is 0.18 °F, 0.018 °F or 0.1 °F respectively. The
+    // exhaustive check in contexts.test.ts holds this for every bound.
+    return parseFloat((value + (side === "min" ? step : -step)).toFixed(decimals));
   };
   return {
     unit,

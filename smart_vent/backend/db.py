@@ -3253,7 +3253,7 @@ async def compute_thermostat_timeseries(
                     else None,
                 }
             )
-        elif metric == "short_cycles":
+        else:  # "short_cycles": the only metric left after the validation above
             out.append({"period": period, "value": int(r["short_cycle_count"] or 0)})
     return out
 

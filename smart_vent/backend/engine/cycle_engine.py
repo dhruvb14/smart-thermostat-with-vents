@@ -1626,10 +1626,10 @@ class CycleEngine:
                 and (added or changed)
             ):
                 unsatisfied: list[str] = []
+                # Both sets are drawn from new_active_map's keys, so every id
+                # is present.
                 for room_id in added | changed:
-                    joined = new_active_map.get(room_id)
-                    if joined is None:
-                        continue
+                    joined = new_active_map[room_id]
                     avg = self._get_avg_temp(joined.room)
                     if avg is None:
                         continue
@@ -2048,7 +2048,9 @@ class CycleEngine:
                     blocked_only_by_floor = False
                 continue
 
-            if at_target and rcs.vent_closed_at is None:
+            # Served rooms (vent already closed) took the `continue` above, so
+            # from here on every room's vent is still open.
+            if at_target:
                 # Try to close the vent.
                 # Bug 6: if this is the last room whose vent still needs to close and
                 # the airflow floor would block the close, bypass the constraint and
@@ -2143,7 +2145,7 @@ class CycleEngine:
                 else:
                     all_at_target = False  # deferred by the airflow floor
                     any_floor_deferred = True
-            elif not at_target and rcs.vent_closed_at is None:
+            else:
                 all_at_target = False
                 blocked_only_by_floor = False
 

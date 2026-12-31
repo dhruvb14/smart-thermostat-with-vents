@@ -134,6 +134,36 @@ describe("displayBound (#521)", () => {
       }
     }
   });
+
+  it("lands inside the bound within one display step, for every bound in 0.01 °F steps", () => {
+    // displayBound takes at most one step inward from the rounded value. This
+    // sweeps every absolute bound from -40 °F to 130 °F and every delta bound
+    // from 0 to 30 °F, in hundredths, in both units and on both sides, and
+    // checks the result (a) converts back inside the bound and (b) is the
+    // rounded value or one step from it — so no bound ever needs a second step.
+    for (const ctx of [c, f]) {
+      for (const kind of ["absolute", "delta"] as const) {
+        const [lo, hi] = kind === "absolute" ? [-4000, 13000] : [0, 3000];
+        const step = kind === "delta" && ctx.isCelsius ? 0.01 : 0.1;
+        const toD = kind === "delta" ? ctx.toDisplayDelta : ctx.toDisplay;
+        const toS = kind === "delta" ? ctx.toStorageDelta : ctx.toStorage;
+        for (let h = lo; h <= hi; h++) {
+          const fahrenheit = h / 100;
+          for (const side of ["min", "max"] as const) {
+            const bound = ctx.displayBound(fahrenheit, side, kind);
+            const back = toS(bound);
+            const inside = side === "min" ? back >= fahrenheit : back <= fahrenheit;
+            const moved = Math.abs(bound - toD(fahrenheit));
+            if (!inside || moved > step + 1e-9) {
+              throw new Error(
+                `${ctx.unit} ${kind} ${side} ${fahrenheit}: bound ${bound} → ${back}, moved ${moved}`
+              );
+            }
+          }
+        }
+      }
+    }
+  });
 });
 
 describe("buildTimeZoneContext (Issue #729)", () => {

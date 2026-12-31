@@ -187,16 +187,17 @@ Coverage threshold table of record: `plenum-validation-and-qa` §6.
 
 | Gate | Value / command | Where |
 |---|---|---|
-| Backend coverage | `fail_under` ratchet (96.7 as of 2026-09) | `smart_vent/pyproject.toml` |
+| Backend coverage | `fail_under = 100` + 100.0 statement/branch floors, no tolerance (Issue #821) | `smart_vent/pyproject.toml`, `lint.yml` |
 | Frontend coverage | four vitest thresholds — see `plenum-validation-and-qa` §6 | `smart_vent/frontend/vite.config.ts` |
 | Python lint | `ruff check backend/` + `ruff format --check backend/` | `lint.yml` |
 | Types | `mypy backend/ --ignore-missing-imports` | `lint.yml` |
 | Frontend lint | `npm run lint` + `npm run format:check` | `lint.yml` |
 | Security | Trivy fs scan of source (lint.yml); Trivy image scan on every code PR (`image-scan`) and on release PRs inside `Build (PR validation)` — no CRITICAL, no fixable HIGH/MEDIUM, no committed secret | `lint.yml`, `container-ci.yml` |
 
-Practical implication of rising thresholds: coverage is ratcheted, not fixed.
-Ship tests with every change; a change that lowers coverage below the ratchet
-fails CI even if all tests pass.
+Practical implication: coverage is held at 100% on every metric, backend and
+frontend (Issue #821). Ship behavioural tests with every change; one uncovered
+line or branch fails CI even if all tests pass, and `test_coverage_gates.py`
+fails on a lowered gate or an ignore comment.
 
 Run locally before pushing (from repo root):
 

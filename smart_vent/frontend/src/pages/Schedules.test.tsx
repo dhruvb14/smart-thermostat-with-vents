@@ -166,11 +166,24 @@ describe("Schedules Page", () => {
 
     const dialog = await screen.findByTestId("confirm-dialog");
     expect(within(dialog).getByText(/Delete this schedule/)).toBeInTheDocument();
+    // The reload after the delete finds the room's last schedule gone.
+    vi.mocked(api.getSchedules).mockResolvedValue([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
       expect(api.deleteSchedule).toHaveBeenCalledWith("room-1", "sched-1");
     });
+    expect(screen.queryByTestId("confirm-dialog")).not.toBeInTheDocument();
+    expect(await screen.findByText("No schedules. Add one below.")).toBeInTheDocument();
+    expect(screen.queryByText("Del")).not.toBeInTheDocument();
+  });
+
+  it("says so when a room has no schedules yet", async () => {
+    vi.mocked(api.getSchedules).mockResolvedValue([]);
+    render(<Schedules />);
+    fireEvent.click(await screen.findByText("Living Room"));
+    expect(await screen.findByText("No schedules. Add one below.")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
 
   it("does not delete a schedule when the confirmation dialog is cancelled", async () => {

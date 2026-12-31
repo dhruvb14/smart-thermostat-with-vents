@@ -414,12 +414,13 @@ describe("UnitChangeBanner — re-entrancy guards", () => {
 
   it("issues at most one restart while one is already in flight", async () => {
     // A restart never resolves (the server is going down), so `restarting`
-    // stays true and a second activation must be a no-op.
+    // stays true and the button stays disabled: further clicks do nothing.
     vi.mocked(api.restartApp).mockReturnValue(new Promise(() => {}));
     render(<UnitChangeBanner />);
     const button = await screen.findByText("Restart Plenum");
     fireEvent.click(button);
     await waitFor(() => expect(screen.getByText("Restarting…")).toBeInTheDocument());
+    expect(screen.getByText("Restarting…")).toBeDisabled();
     fireEvent.click(screen.getByText("Restarting…"));
     fireEvent.click(screen.getByText("Restarting…"));
     expect(api.restartApp).toHaveBeenCalledTimes(1);
@@ -430,6 +431,7 @@ describe("UnitChangeBanner — re-entrancy guards", () => {
     render(<UnitChangeBanner />);
     fireEvent.click(await screen.findByText("I've reviewed my settings"));
     await waitFor(() => expect(screen.getByText("…")).toBeInTheDocument());
+    expect(screen.getByText("…")).toBeDisabled();
     fireEvent.click(screen.getByText("…"));
     fireEvent.click(screen.getByText("…"));
     expect(api.ackUnitChange).toHaveBeenCalledTimes(1);

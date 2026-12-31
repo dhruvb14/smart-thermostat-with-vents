@@ -129,10 +129,11 @@ export function zoneShortName(zone: string, at: string | number | Date = Date.no
   const parsed = toDate(at).getTime();
   const ms = Number.isNaN(parsed) ? Date.now() : parsed;
   if (fixedOffsetMinutes(zone) !== null) return formatOffset(offsetMinutesAt(zone, ms));
-  const name =
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" })
-      .formatToParts(new Date(ms))
-      .find((p) => p.type === "timeZoneName")?.value ?? "";
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "short" })
+    .formatToParts(new Date(ms))
+    .filter((p) => p.type === "timeZoneName")
+    .map((p) => p.value)
+    .join("");
   if (/^[A-Z]{2,5}$/.test(name)) return name;
   return formatOffset(offsetMinutesAt(zone, ms));
 }
