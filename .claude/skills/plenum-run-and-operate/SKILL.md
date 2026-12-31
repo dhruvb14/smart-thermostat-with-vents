@@ -263,7 +263,7 @@ Take a backup before any risky config change, restore, or version upgrade.
 |---|---|---|
 | 8099 | Web UI + REST (`/api/*`) + WS (`/ws`) + Swagger (`/api/docs`) | Add-on: HA ingress always; direct host port only if you map `8099/tcp` in the Network section (default `null` = ingress-only). Docker: `-p 8099:8099`. |
 | 9099 | MCP server (Streamable HTTP) at path **`/mcp`** | Default unmapped (`config.yaml` `ports: 9099/tcp: null`). Runs inside the same process (`main.py` `_start_mcp_server`, uvicorn) — no separate program. |
-| 8098 | Ingress + in-process loopback (MCP tool dispatch, MQTT bridge), always HTTP (#817) | `ingress_port: 8098`, never published. Binds `0.0.0.0` under a Supervisor, `127.0.0.1` otherwise (`main.py` `internal_host`). |
+| 8098 | Ingress + in-process loopback (MCP tool dispatch, MQTT bridge), always HTTP (#817) | `ingress_port: 8098`, never published. Binds `0.0.0.0` as an add-on (`SUPERVISOR_TOKEN` set, or `supervisor` resolved), `127.0.0.1` otherwise (`main.py` `internal_host`). Moved with `INGRESS_PORT`; Docker `--network host` users need a free one on the host. A clash with `PORT`/`MCP_PORT`, or a taken port, stops start-up with a log line naming the variable. |
 
 **HTTPS (#817).** Settings → HTTPS switches 8099 **and** 9099 to TLS together
 (`docs/https.md`). Turning it on starts a 5-minute trial stored in

@@ -38,6 +38,16 @@ docker run -d \
 
 Certbot's `live/` folder holds symlinks into `archive/`. Mount the parent folder (`/etc/letsencrypt`) instead if the links do not resolve inside the container, and enter `/ssl/live/example.com/fullchain.pem`.
 
+Plenum listens on three ports, and each needs its own number:
+
+| Variable | Default | What it is |
+|---|---|---|
+| `PORT` | `8099` | Web UI and API. Switches between HTTP and HTTPS. |
+| `MCP_PORT` | `9099` | MCP server. Switches with `PORT`. |
+| `INGRESS_PORT` | `8098` | Internal, always HTTP: the Home Assistant sidebar on HAOS, and Plenum's own MCP and MQTT calls. Do not publish it. |
+
+Outside an add-on, `INGRESS_PORT` listens on `127.0.0.1` only. Inside a container with `-p` mappings that is the container's own loopback, so nothing else can clash with it. With `--network host` it is the host's loopback, so if another program on the host already uses `8098`, set `-e INGRESS_PORT=` to a free port. If two of the three variables have the same number, or `INGRESS_PORT` is taken, Plenum stops at start-up and the log names the variable to change.
+
 ## The 5-minute trial
 
 Turning HTTPS on is a trial, so a certificate that loads but does not work in your browser cannot strand you on a port you cannot open:
@@ -70,7 +80,7 @@ Turning HTTPS **off** takes effect at once, with no trial.
 
 ## How it works
 
-- Ingress moved to its own internal port, `8098` (`ingress_port` in `config.yaml`), which always speaks HTTP and is never published. The Supervisor's ingress proxy only speaks HTTP, so this is what lets `8099` switch. The in-process callers (MCP tool dispatch and the MQTT bridge) use it too. With no Supervisor it listens on `127.0.0.1` only. Ingress trust is unchanged: a request is trusted only if it comes from the Supervisor's address with its ingress user header, so `8098` is not a way around login.
+- Ingress moved to its own internal port, `8098` (`ingress_port` in `config.yaml`), which always speaks HTTP and is never published. The Supervisor's ingress proxy only speaks HTTP, so this is what lets `8099` switch. The in-process callers (MCP tool dispatch and the MQTT bridge) use it too. As an add-on it listens on all interfaces, because the Supervisor's proxy connects over the hassio network; that is decided by the `SUPERVISOR_TOKEN` the Supervisor gives every add-on, so a failed lookup of the name `supervisor` at start-up still leaves the sidebar something to connect to (it then asks for a login until Plenum restarts, and the log says so). Outside an add-on it listens on `127.0.0.1` only. Ingress trust is unchanged: a request is trusted only if it comes from the Supervisor's address with its ingress user header, so `8098` is not a way around login.
 - The setting lives in `system_settings`: `https_enabled`, `https_certfile`, `https_keyfile`, `https_trial_until` (the stored deadline) and `https_last_error`. The code is `backend/tls.py`; the listeners are `DirectListeners` in `backend/main.py`.
 - API: `GET /api/settings/https`, `POST /api/settings/https` (`{"enabled": true, "certfile": …, "keyfile": …}`), and `POST /api/settings/https/confirm` (409 unless the request is over HTTPS and a trial is running).
 

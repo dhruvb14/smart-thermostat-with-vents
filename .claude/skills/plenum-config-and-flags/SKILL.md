@@ -89,6 +89,7 @@ Grep-verified across `smart_vent/backend/` (excluding tests):
 | `DATA_DIR` | `main.py`, `mcp_server.py` | `/data` (backend) — but `run.sh` exports `/config` | SQLite `app.db` location |
 | `PORT` | `main.py` | `8099` | Web UI / API port |
 | `MCP_PORT` | `main.py` | `9099` | HTTP MCP server port |
+| `INGRESS_PORT` | `main.py` | `8098` | Internal always-HTTP port: HA ingress plus the MCP/MQTT loopback (#817). Binds `0.0.0.0` when `SUPERVISOR_TOKEN` is set or `supervisor` resolved, else `127.0.0.1` (`internal_host`). `PORT`, `INGRESS_PORT` and `MCP_PORT` must differ (`port_clash`; 0 never clashes): a clash, or a taken `INGRESS_PORT` (Docker `--network host`), stops `main()` with `SystemExit(1)` and a log line naming the variable |
 | `HA_URL`, `HA_TOKEN` | `ha_client.py`, `mcp_tools/ha_entities.py` | see Layer 1 | HA WebSocket/REST auth |
 | `SUPERVISOR_TOKEN` | `ha_client.py` | — | Injected by HA supervisor |
 | `HA_USE_WSS` | `ha_client.py` | `false` | `wss://` vs `ws://` |

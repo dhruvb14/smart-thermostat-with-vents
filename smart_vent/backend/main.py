@@ -326,6 +326,12 @@ def build_app(
             "Supervisor resolved at %s — ingress requests will be auto-trusted",
             app["supervisor_ip"],
         )
+    elif os.environ.get("SUPERVISOR_TOKEN"):
+        log.warning(
+            "Running as an add-on, but the name %r did not resolve, so sidebar "
+            "(ingress) requests will ask for a login until Plenum restarts",
+            auth.SUPERVISOR_HOST,
+        )
     else:
         log.info("No Supervisor detected — all requests treated as direct (non-ingress)")
     # Whether the auth boundary is enforced (Issue #373). Resolved once at boot;
@@ -467,10 +473,62 @@ def build_app(
 def internal_host(app: web.Application) -> str:
     """Bind address for the ingress/loopback port.
 
-    Under a Supervisor it must be reachable over the hassio network; with no
-    Supervisor nothing but our own process uses it, so loopback only.
+    As an add-on it must be reachable over the hassio network, where the
+    Supervisor's ingress proxy connects from. Whether this is an add-on is
+    read from ``SUPERVISOR_TOKEN``, which the Supervisor gives every add-on,
+    and not only from whether the name ``supervisor`` resolved at boot: a
+    failed lookup means ingress requests are not trusted (the sidebar panel
+    asks for a login), and it must not also leave the panel with nothing to
+    connect to (#817). Outside an add-on nothing but our own process uses the
+    port, so loopback only.
     """
-    return "0.0.0.0" if app.get("supervisor_ip") else "127.0.0.1"
+    if app.get("supervisor_ip") or os.environ.get("SUPERVISOR_TOKEN"):
+        return "0.0.0.0"
+    return "127.0.0.1"
+
+
+def port_clash(port: int, ingress_port: int, mcp_port: int) -> str | None:
+    """Why Plenum's three ports cannot all listen, or None if they can.
+
+    ``PORT``, ``INGRESS_PORT`` and ``MCP_PORT`` are three separate listeners,
+    so two set to one number would fail to bind with an error that names
+    neither variable. Port 0 asks the OS for any free port and cannot clash.
+    """
+    named = {"PORT": port, "INGRESS_PORT": ingress_port, "MCP_PORT": mcp_port}
+    seen: dict[int, str] = {}
+    for name, value in named.items():
+        if value and value in seen:
+            return (
+                f"{seen[value]} and {name} are both {value}. Plenum listens on each "
+                "of PORT, INGRESS_PORT and MCP_PORT separately, so give them "
+                "different numbers."
+            )
+        seen.setdefault(value, name)
+    return None
+
+
+async def _listen_internal(runner: web.AppRunner, host: str) -> None:
+    """Start the ingress/loopback listener, or stop Plenum saying why it cannot.
+
+    A bare bind error would name neither the port's job nor the variable that
+    moves it. With Docker host networking the port is taken on the host
+    itself, so any program there can already hold it.
+    """
+    try:
+        await web.TCPSite(runner, host, INGRESS_PORT).start()
+    except OSError as exc:
+        log.error(
+            "Cannot listen on %s:%d, the internal HTTP port for the Home Assistant "
+            "sidebar and Plenum's own MCP and MQTT calls: %s. Another program is "
+            "probably using it (with Docker host networking, any program on the "
+            "host). Set INGRESS_PORT to a free port.",
+            host,
+            INGRESS_PORT,
+            exc,
+        )
+        await runner.cleanup()
+        raise SystemExit(1) from exc
+    log.info("Ingress/loopback listening on %s:%d over HTTP", host, INGRESS_PORT)
 
 
 class DirectListeners:
@@ -542,6 +600,10 @@ class DirectListeners:
 
 
 async def main() -> None:
+    clash = port_clash(PORT, INGRESS_PORT, MCP_PORT)
+    if clash:
+        log.error("Plenum cannot start: %s", clash)
+        raise SystemExit(1)
     os.makedirs(DATA_DIR, exist_ok=True)
     _migrate_db_filename(DATA_DIR)
     ha = build_ha_client()
@@ -554,9 +616,7 @@ async def main() -> None:
     # or change it before it is loaded (Issue #817).
     tls_manager: tls.TlsManager = app["tls"]
     direct_ctx = await tls_manager.boot()
-    host = internal_host(app)
-    await web.TCPSite(runner, host, INGRESS_PORT).start()
-    log.info("Ingress/loopback listening on %s:%d over HTTP", host, INGRESS_PORT)
+    await _listen_internal(runner, internal_host(app))
 
     listeners = DirectListeners(app, runner)
     await listeners.start(direct_ctx)

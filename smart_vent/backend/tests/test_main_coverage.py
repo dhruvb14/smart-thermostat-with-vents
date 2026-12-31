@@ -704,6 +704,28 @@ class TestSupervisorDetection:
         finally:
             os.unlink(db)
 
+    async def test_an_add_on_whose_supervisor_lookup_fails_warns(self, monkeypatch, caplog):
+        """The Supervisor gave us its token, so this is an add-on, but the name
+        did not resolve: say that the sidebar will ask for a login, rather than
+        claim there is no Supervisor."""
+        import logging
+
+        import backend.main as main_mod
+
+        monkeypatch.setattr(main_mod, "resolve_supervisor_ip", lambda: None)
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "t")
+        fd, db = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            with caplog.at_level(logging.INFO, logger="backend.main"):
+                app = build_app(FakeHomeAssistant(), db, frontend_dist=None, start_ha=False)
+            assert app["supervisor_ip"] is None
+            warnings = [r.message for r in caplog.records if r.levelno == logging.WARNING]
+            assert any("'supervisor' did not resolve" in m for m in warnings)
+            assert not any("No Supervisor detected" in r.message for r in caplog.records)
+        finally:
+            os.unlink(db)
+
 
 class TestHaConnectTimeoutLogging:
     async def test_wait_connected_timeout_writes_warning_event(self):
@@ -810,6 +832,130 @@ class TestMainLifecycle:
             await task
         stop_mcp.assert_awaited_once_with(*mcp_sentinel)
         assert (tmp_path / "app.db").exists()  # DB was created in DATA_DIR
+
+    async def test_an_add_on_listens_for_the_sidebar_even_if_the_lookup_fails(
+        self, monkeypatch, tmp_path
+    ):
+        """The ingress port must take the Supervisor's proxy from the hassio
+        network whenever this is an add-on, so a failed ``supervisor`` lookup
+        at boot cannot leave the sidebar panel with nothing to connect to."""
+        import socket
+
+        import backend.main as main_mod
+
+        hosts: dict[int, str] = {}
+        real_site = main_mod.web.TCPSite
+
+        class _Site(real_site):
+            def __init__(self, runner, host=None, port=None, **kwargs):
+                hosts[port] = host
+                super().__init__(runner, host, port, **kwargs)
+
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        ingress_port = int(probe.getsockname()[1])
+        probe.close()
+        monkeypatch.setattr(main_mod.web, "TCPSite", _Site)
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "t")
+        monkeypatch.setattr(main_mod, "resolve_supervisor_ip", lambda: None)
+        monkeypatch.setattr(main_mod, "DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(main_mod, "DB_PATH", str(tmp_path / "app.db"))
+        monkeypatch.setattr(main_mod, "PORT", 0)
+        monkeypatch.setattr(main_mod, "INGRESS_PORT", ingress_port)
+        monkeypatch.setattr(main_mod, "build_ha_client", lambda: FakeHomeAssistant())
+        monkeypatch.setattr(main_mod, "_start_mqtt_bridge", AsyncMock(return_value=None))
+        start_mcp = AsyncMock(return_value=None)
+        monkeypatch.setattr(main_mod, "_start_mcp_server", start_mcp)
+
+        task = asyncio.get_running_loop().create_task(main_mod.main())
+        try:
+            for _ in range(200):
+                if start_mcp.await_count:
+                    break
+                await asyncio.sleep(0.05)
+            assert hosts[ingress_port] == "0.0.0.0"
+            reader, writer = await asyncio.open_connection("127.0.0.1", ingress_port)
+            writer.write(b"GET /api/healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            assert (await reader.read()).startswith(b"HTTP/1.1 200")
+            writer.close()
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    @pytest.mark.parametrize(
+        ("port", "ingress", "mcp", "names"),
+        [
+            (8098, 8098, 9099, "PORT and INGRESS_PORT are both 8098"),
+            (8099, 9099, 9099, "INGRESS_PORT and MCP_PORT are both 9099"),
+            (9099, 8098, 9099, "PORT and MCP_PORT are both 9099"),
+        ],
+    )
+    async def test_two_ports_with_one_number_stop_plenum_saying_which(
+        self, monkeypatch, tmp_path, caplog, port, ingress, mcp, names
+    ):
+        """Refused before anything starts, with a log line naming both
+        variables, instead of a bind error that names neither."""
+        import logging
+
+        import backend.main as main_mod
+
+        monkeypatch.setattr(main_mod, "DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setattr(main_mod, "PORT", port)
+        monkeypatch.setattr(main_mod, "INGRESS_PORT", ingress)
+        monkeypatch.setattr(main_mod, "MCP_PORT", mcp)
+        build = AsyncMock()
+        monkeypatch.setattr(main_mod, "build_ha_client", build)
+        with caplog.at_level(logging.ERROR, logger="backend.main"), pytest.raises(SystemExit) as e:
+            await main_mod.main()
+        assert e.value.code == 1
+        assert any(names in r.message for r in caplog.records)
+        build.assert_not_called()
+        assert not (tmp_path / "data").exists()
+
+    async def test_a_taken_ingress_port_stops_plenum_naming_ingress_port(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """With Docker host networking another program on the host can hold
+        8098. Plenum must stop and say which variable moves it, after shutting
+        down what it already started."""
+        import logging
+        import socket
+
+        import backend.main as main_mod
+
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        taken = int(holder.getsockname()[1])
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+        monkeypatch.setattr(main_mod, "resolve_supervisor_ip", lambda: None)
+        monkeypatch.setattr(main_mod, "DATA_DIR", str(tmp_path))
+        monkeypatch.setattr(main_mod, "DB_PATH", str(tmp_path / "app.db"))
+        monkeypatch.setattr(main_mod, "PORT", 0)
+        monkeypatch.setattr(main_mod, "INGRESS_PORT", taken)
+        monkeypatch.setattr(main_mod, "build_ha_client", lambda: FakeHomeAssistant())
+        cleaned: list[bool] = []
+        real_cleanup = main_mod.web.AppRunner.cleanup
+
+        async def _cleanup(self):
+            cleaned.append(True)
+            await real_cleanup(self)
+
+        monkeypatch.setattr(main_mod.web.AppRunner, "cleanup", _cleanup)
+        try:
+            with (
+                caplog.at_level(logging.ERROR, logger="backend.main"),
+                pytest.raises(SystemExit) as e,
+            ):
+                await main_mod.main()
+        finally:
+            holder.close()
+        assert e.value.code == 1
+        message = next(r.getMessage() for r in caplog.records if "Cannot listen" in r.message)
+        assert f"127.0.0.1:{taken}" in message
+        assert "Set INGRESS_PORT to a free port" in message
+        assert cleaned == [True]
 
 
 # ---------------------------------------------------------------------------

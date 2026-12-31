@@ -406,9 +406,31 @@ class TestHttpsApi:
 
 
 class TestInternalHost:
-    def test_supervisor_present_binds_all_interfaces(self) -> None:
+    def test_supervisor_present_binds_all_interfaces(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
         assert main_mod.internal_host({"supervisor_ip": "172.30.32.2"}) == "0.0.0.0"  # type: ignore[arg-type]
         assert main_mod.internal_host({"supervisor_ip": None}) == "127.0.0.1"  # type: ignore[arg-type]
+
+    def test_an_add_on_binds_all_interfaces_even_if_the_lookup_failed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "t")
+        assert main_mod.internal_host({"supervisor_ip": None}) == "0.0.0.0"  # type: ignore[arg-type]
+
+
+class TestPortClash:
+    def test_three_different_ports_are_fine(self) -> None:
+        assert main_mod.port_clash(8099, 8098, 9099) is None
+
+    def test_port_zero_never_clashes(self) -> None:
+        # 0 asks the OS for any free port, a different one per listener.
+        assert main_mod.port_clash(0, 0, 0) is None
+
+    def test_names_the_first_two_that_clash(self) -> None:
+        assert main_mod.port_clash(8098, 8098, 8098) == (
+            "PORT and INGRESS_PORT are both 8098. Plenum listens on each of PORT, "
+            "INGRESS_PORT and MCP_PORT separately, so give them different numbers."
+        )
 
 
 class TestWsCloseOnPort:
