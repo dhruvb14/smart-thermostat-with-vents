@@ -77,11 +77,13 @@ jobs:
 
       # User-mode networking: the VM reaches the internet through QEMU, and only
       # these ports are forwarded to the runner's loopback interface.
-      #   8123 HA, 18099 Plenum web UI, 19099 Plenum MCP, 2222 SSH add-on
+      #   8080 HA on the VM's port 80 (new installs since 2026.8), 8123 HA when
+      #   80 is taken, 18099 Plenum web UI, 19099 Plenum MCP, 2222 SSH add-on
       - name: Boot the VM
         run: |
           cp /usr/share/OVMF/OVMF_VARS_4M.fd "$WORK/vars.fd"
           FWD=""
+          FWD=",hostfwd=tcp:127.0.0.1:8080-:80"
           for port in 8123 18099 19099 2222; do
             FWD="$FWD,hostfwd=tcp:127.0.0.1:$port-:$port"
           done
@@ -113,7 +115,7 @@ jobs:
 
       - name: Wait for Home Assistant Core
         timeout-minutes: 45
-        run: python3 e2e/scripts/haos.py wait-core --timeout 2580
+        run: python3 e2e/scripts/haos.py wait-core --state "$HAOS_STATE" --timeout 2580
 
       - name: Onboard Home Assistant
         run: python3 e2e/scripts/haos.py onboard --state "$HAOS_STATE"

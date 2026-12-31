@@ -6,7 +6,8 @@ Drive a freshly booted Home Assistant OS VM for the nightly add-on test (#820).
 The VM is started by .github/workflows/haos-nightly.yml with user-mode
 networking, so everything here talks to 127.0.0.1 on forwarded ports:
 
-    8123  -> Home Assistant
+    8080  -> Home Assistant on the VM's port 80 (new installs, 2026.8 on)
+    8123  -> Home Assistant on 8123 (where it goes if 80 is taken)
     18099 -> Plenum (Beta) web UI   (8099/tcp published as 18099)
     19099 -> Plenum (Beta) MCP      (9099/tcp published as 19099)
     2222  -> the official SSH add-on (22/tcp published as 2222)
@@ -16,8 +17,9 @@ same path the HA frontend uses, so no Supervisor token is needed.
 
 Subcommands, in the order the workflow runs them:
 
-    wait-core   wait until Core has replaced the "Preparing Home Assistant" page
-    onboard     create the admin user, finish onboarding, write --state
+    wait-core   wait until Core has replaced the "Preparing Home Assistant" page,
+                and write the address it answered on to --state
+    onboard     create the admin user, finish onboarding, add the tokens
     install     add this repository, install Plenum (Beta) and the SSH add-on
     start       start Plenum (Beta) and wait for its web UI port
     check       assert what the Supervisor reports about Plenum
@@ -25,7 +27,7 @@ Subcommands, in the order the workflow runs them:
     logs        write Supervisor / Core / add-on logs to --out (on failure)
 
 Usage:
-    python3 haos.py wait-core
+    python3 haos.py wait-core --state /tmp/haos/state.json
     python3 haos.py onboard --state /tmp/haos/state.json
     python3 haos.py install --state /tmp/haos/state.json --ssh-key ~/.ssh/id.pub
     python3 haos.py start --state /tmp/haos/state.json
@@ -44,7 +46,14 @@ from pathlib import Path
 import requests
 import websocket  # websocket-client package
 
-HA = "http://127.0.0.1:8123"
+# Where Core may answer, in the order tried. A new Home Assistant OS install
+# serves Core on port 80 since 2026.8, or on 8123 when 80 is taken, and its
+# "Preparing Home Assistant" page redirects 8123 to 80. The workflow forwards
+# the VM's 80 to 8080 (80 is a privileged port on the runner) and its 8123 to
+# 8123; wait-core records the one Core answered on, and every later step uses
+# that one (``_use_origin``).
+HA_CANDIDATES = ("http://127.0.0.1:8080", "http://127.0.0.1:8123")
+HA = HA_CANDIDATES[0]
 CLIENT_ID = f"{HA}/"
 REPOSITORY = "https://github.com/dhruvb14/smart-thermostat-with-vents"
 ADDON_SUFFIX = "_plenum_beta"
@@ -84,16 +93,51 @@ def wait_until(what: str, probe, timeout: float, interval: float = 5.0):
 # ---------------------------------------------------------------------------
 
 
-def cmd_wait_core(args: argparse.Namespace) -> None:
-    def probe():
-        # The landing page answers on 8123 too while Core downloads; only Core
-        # serves the onboarding API as JSON.
-        r = requests.get(f"{HA}/api/onboarding", timeout=10)
-        return r.status_code == 200 and isinstance(r.json(), list)
+def _use_origin(origin: str) -> None:
+    global HA, CLIENT_ID
+    HA = origin
+    CLIENT_ID = f"{origin}/"
 
+
+def _core_at(origin: str) -> tuple[bool, str]:
+    """Whether Core answers at ``origin``, and what answered instead.
+
+    Redirects are not followed: the "Preparing" page sends 8123 to port 80 of
+    the same host name, and port 80 of the runner is not the VM.
+    While Core downloads, that page answers ``/api/`` with 401; only Core
+    serves the onboarding API as JSON.
+    """
+    try:
+        r = requests.get(f"{origin}/api/onboarding", timeout=10, allow_redirects=False)
+    except requests.RequestException as exc:
+        return False, type(exc).__name__
+    if r.is_redirect:
+        return False, f"{r.status_code} to {r.headers.get('Location')}"
+    try:
+        if r.status_code == 200 and isinstance(r.json(), list):
+            return True, "Core"
+    except ValueError:
+        pass
+    return False, str(r.status_code)
+
+
+def cmd_wait_core(args: argparse.Namespace) -> None:
     log("Waiting for Home Assistant Core (first boot downloads it) ...")
-    wait_until("Home Assistant Core", probe, args.timeout, interval=10)
-    log("Core is up.")
+    deadline = time.monotonic() + args.timeout
+    report_at = 0.0
+    seen: dict[str, str] = {}
+    while time.monotonic() < deadline:
+        for origin in HA_CANDIDATES:
+            up, seen[origin] = _core_at(origin)
+            if up:
+                _write_state(args.state, {"ha": origin})
+                log(f"Core is up at {origin}.")
+                return
+        if time.monotonic() >= report_at:
+            log("Not yet: " + "; ".join(f"{o} answered {w}" for o, w in seen.items()))
+            report_at = time.monotonic() + 60
+        time.sleep(10)
+    raise SystemExit(f"ERROR: Home Assistant Core not up after {args.timeout:.0f}s: {seen}")
 
 
 def _token_from_code(code: str) -> dict:
@@ -131,6 +175,7 @@ def cmd_onboard(args: argparse.Namespace) -> None:
             f"{HA}/api/onboarding/{step}", json=body, headers=headers, timeout=60
         ).raise_for_status()
 
+    state = _read_state(args.state)
     long_lived = Core(tokens["access_token"]).call(
         {
             "type": "auth/long_lived_access_token",
@@ -138,7 +183,7 @@ def cmd_onboard(args: argparse.Namespace) -> None:
             "lifespan": 1,
         }
     )
-    state = {
+    state |= {
         "token": long_lived,
         # What the HA frontend keeps in localStorage["hassTokens"], so the
         # Playwright spec opens HA already logged in.
@@ -392,7 +437,23 @@ def cmd_logs(args: argparse.Namespace) -> None:
     try:
         state = _read_state(args.state)
     except (OSError, ValueError):
-        log("No state file: onboarding never finished, so no logs to fetch.")
+        state = {}
+    if "token" not in state:
+        # Core never came up. The "Preparing Home Assistant" page serves the
+        # Supervisor's log without a login, which says why.
+        for origin in HA_CANDIDATES:
+            try:
+                r = requests.get(
+                    f"{origin}/supervisor-api/supervisor/logs", timeout=60, allow_redirects=False
+                )
+                r.raise_for_status()
+            except requests.RequestException as exc:
+                log(f"No Supervisor log from {origin}: {exc}")
+                continue
+            (out / "supervisor.log").write_text(r.text)
+            log(f"Onboarding never finished; wrote the Supervisor log from {origin}.")
+            return
+        log("Onboarding never finished and no Supervisor log could be fetched.")
         return
     targets = {"supervisor": "supervisor/logs", "core": "core/logs"}
     if state.get("slug"):
@@ -417,6 +478,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("wait-core")
+    p.add_argument("--state", required=True)
     p.add_argument("--timeout", type=float, default=2400)
     p.set_defaults(func=cmd_wait_core)
 
@@ -448,6 +510,11 @@ def main() -> None:
     p.set_defaults(func=cmd_logs)
 
     args = parser.parse_args()
+    if args.command != "wait-core":
+        try:
+            _use_origin(_read_state(args.state)["ha"])
+        except (OSError, ValueError, KeyError):
+            pass  # only `logs` runs without one, after a failed wait-core
     args.func(args)
 
 

@@ -10,18 +10,26 @@
 // The tests share one add-on, so they run in order and stop at the first
 // failure.
 import { readFileSync } from "node:fs";
-import { expect, test, type FrameLocator, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type FrameLocator,
+  type Locator,
+  type Page,
+} from "@playwright/test";
 
 interface HaosState {
+  /** The address Home Assistant answered on (port 80 or 8123 in the VM). */
+  ha: string;
   slug: string;
   hassTokens: Record<string, unknown>;
 }
 
 const state = JSON.parse(
-  readFileSync(process.env.HAOS_STATE ?? "/tmp/haos/state.json", "utf8")
+  readFileSync(process.env.HAOS_STATE ?? "/tmp/haos/state.json", "utf8"),
 ) as HaosState;
 
-const HA_ORIGIN = "http://127.0.0.1:8123";
+const HA_ORIGIN = state.ha;
 const WEB_HTTP = "http://127.0.0.1:18099";
 const WEB_HTTPS = "https://127.0.0.1:18099";
 const MCP_HTTPS = "https://127.0.0.1:19099/mcp";
@@ -39,7 +47,7 @@ test.beforeEach(async ({ context }) => {
         localStorage.setItem("hassTokens", JSON.stringify(tokens));
       }
     },
-    { origin: HA_ORIGIN, tokens: state.hassTokens }
+    { origin: HA_ORIGIN, tokens: state.hassTokens },
   );
 });
 
@@ -68,7 +76,9 @@ async function statusOf(page: Page, url: string): Promise<number> {
   }
 }
 
-test("the sidebar panel opens and the card finds the certificate in /ssl", async ({ page }) => {
+test("the sidebar panel opens and the card finds the certificate in /ssl", async ({
+  page,
+}) => {
   const plenum = await openSettingsThroughIngress(page);
   const card = plenum.getByTestId("https-card");
 
@@ -76,11 +86,15 @@ test("the sidebar panel opens and the card finds the certificate in /ssl", async
   // Reading this certificate proves the Supervisor mounted its SSL folder at
   // /ssl, where the default certificate path points.
   const certificate = card.getByTestId("https-certificate");
-  await expect(certificate).toContainText("Found a certificate at this path for");
+  await expect(certificate).toContainText(
+    "Found a certificate at this path for",
+  );
   await expect(certificate).toContainText(CERT_NAME);
 });
 
-test("HTTPS turns on, and Keep HTTPS works from the published port", async ({ page }) => {
+test("HTTPS turns on, and Keep HTTPS works from the published port", async ({
+  page,
+}) => {
   const plenum = await openSettingsThroughIngress(page);
   const card = plenum.getByTestId("https-card");
 
@@ -94,16 +108,17 @@ test("HTTPS turns on, and Keep HTTPS works from the published port", async ({ pa
   const trial = card.getByTestId("https-trial");
   await expect(trial).toBeVisible();
   // The address uses the host port the Supervisor reports for 8099/tcp.
-  await expect(trial.getByRole("link", { name: `${WEB_HTTPS}/` })).toHaveAttribute(
-    "href",
-    `${WEB_HTTPS}/`
-  );
+  await expect(
+    trial.getByRole("link", { name: `${WEB_HTTPS}/` }),
+  ).toHaveAttribute("href", `${WEB_HTTPS}/`);
   // Ingress is plain HTTP, so Keep HTTPS is offered only on the HTTPS address.
   await expect(trial).toContainText("This page was not loaded over HTTPS");
 
   const direct = await page.context().newPage();
   await expect
-    .poll(() => statusOf(direct, `${WEB_HTTPS}/api/healthz`), { timeout: 60_000 })
+    .poll(() => statusOf(direct, `${WEB_HTTPS}/api/healthz`), {
+      timeout: 60_000,
+    })
     .toBe(200);
 
   const response = await direct.goto(`${WEB_HTTPS}/settings`);
@@ -120,14 +135,20 @@ test("HTTPS turns on, and Keep HTTPS works from the published port", async ({ pa
   await direct.close();
 });
 
-test("the sidebar panel keeps working on HTTPS, and HTTPS turns off", async ({ page }) => {
+test("the sidebar panel keeps working on HTTPS, and HTTPS turns off", async ({
+  page,
+}) => {
   const plenum = await openSettingsThroughIngress(page);
   const card = plenum.getByTestId("https-card");
 
   await expect(stateLabel(card)).toHaveText("Serving HTTPS");
-  await expect(card.getByTestId("https-certificate")).toContainText("Serving the certificate");
+  await expect(card.getByTestId("https-certificate")).toContainText(
+    "Serving the certificate",
+  );
 
   await card.getByRole("button", { name: "Turn off HTTPS" }).click();
   await expect(stateLabel(card)).toHaveText("Serving HTTP");
-  await expect.poll(() => statusOf(page, `${WEB_HTTP}/api/healthz`), { timeout: 60_000 }).toBe(200);
+  await expect
+    .poll(() => statusOf(page, `${WEB_HTTP}/api/healthz`), { timeout: 60_000 })
+    .toBe(200);
 });
