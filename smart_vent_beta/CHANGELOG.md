@@ -20,4 +20,5 @@
 - Run the fan in place of cooling when the outdoor lockout blocks the AC ([#807](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/807))
 - chore(deps): consolidate 7 Dependabot updates ([#816](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/816))
 - Serve the web UI and MCP ports over HTTPS with Home Assistant's certificate ([#818](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/818))
+- Add a nightly test of Plenum (Beta) in a real Home Assistant OS VM ([#822](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/822))
 - Hold backend and frontend test coverage at 100% with zero tolerance ([#823](https://github.com/dhruvb14/smart-thermostat-with-vents/pull/823))

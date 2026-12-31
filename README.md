@@ -3,6 +3,7 @@
 [![Designed for Home Assistant](https://img.shields.io/badge/Designed%20for-Home%20Assistant-41BDF5?logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
 
 [![Lint & Test](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/lint.yml/badge.svg?branch=main&event=push)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/lint.yml?query=branch%3Amain+event%3Apush)
+[![Integration tests](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/haos-nightly.yml/badge.svg?branch=main)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/haos-nightly.yml?query=branch%3Amain)
 [![Beta channel](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/beta.yml/badge.svg?branch=main&event=push)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/beta.yml?query=branch%3Amain+event%3Apush)
 [![CodeQL](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/dhruvb14/smart-thermostat-with-vents/actions/workflows/github-code-scanning/codeql)
 [![Stable release](https://img.shields.io/github/v/release/dhruvb14/smart-thermostat-with-vents?label=stable)](https://github.com/dhruvb14/smart-thermostat-with-vents/releases/latest)
