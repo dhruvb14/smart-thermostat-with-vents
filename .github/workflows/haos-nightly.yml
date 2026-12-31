@@ -1,0 +1,323 @@
+name: Integration tests
+
+# Plenum (Beta) inside a real Home Assistant OS VM, every night (#820).
+#
+# Nothing else runs Plenum under a real Supervisor: the other workflows check
+# config.yaml by reading it and run the image in plain Docker. This one boots
+# the current stable HAOS release with QEMU/KVM, onboards it, adds this
+# repository to the add-on store, installs Plenum (Beta), and checks what only a
+# real install shows: that the Supervisor accepts both config.yaml files, the
+# ingress port, the published ports, the /ssl mount, the sidebar panel, and
+# HTTPS on the published ports (e2e/haos/haos.spec.ts).
+#
+# Plenum (Beta) tracks the tip of main (beta.yml publishes its image on every
+# push to main), so a nightly run tests what main merged that day, through the
+# real store -> install -> start path. Runs on a PR that changes this workflow
+# or its scripts test the same thing; they exist to develop the workflow.
+#
+# Never a required check. A failed nightly run opens (or comments on) one issue
+# labelled haos-nightly when code changed since the last run or the last run
+# passed; a passing run closes it. See the notify job.
+
+on:
+  schedule:
+    - cron: "23 7 * * *" # 07:23 UTC, about 2:23 AM US Eastern
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/haos-nightly.yml
+      - e2e/haos/**
+      - e2e/scripts/haos.py
+
+concurrency:
+  group: haos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  haos:
+    name: Home Assistant OS
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      versions: ${{ steps.versions.outputs.summary }}
+    env:
+      WORK: /tmp/haos
+      HAOS_STATE: /tmp/haos/state.json
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install QEMU and UEFI firmware
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils ovmf
+          ls /usr/share/OVMF/
+
+      - name: Download the current stable Home Assistant OS
+        id: os
+        run: |
+          VERSION=$(curl -fsSL https://version.home-assistant.io/stable.json | jq -r '.hassos.ova')
+          echo "HAOS $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p "$WORK"
+          curl -fsSL -o "$WORK/haos.qcow2.xz" \
+            "https://github.com/home-assistant/operating-system/releases/download/$VERSION/haos_ova-$VERSION.qcow2.xz"
+          xz -d "$WORK/haos.qcow2.xz"
+          qemu-img info "$WORK/haos.qcow2"
+
+      # User-mode networking: the VM reaches the internet through QEMU, and only
+      # these ports are forwarded to the runner's loopback interface.
+      #   8123 HA, 18099 Plenum web UI, 19099 Plenum MCP, 2222 SSH add-on
+      - name: Boot the VM
+        run: |
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd "$WORK/vars.fd"
+          FWD=""
+          for port in 8123 18099 19099 2222; do
+            FWD="$FWD,hostfwd=tcp:127.0.0.1:$port-:$port"
+          done
+          qemu-system-x86_64 \
+            -name haos -machine q35,accel=kvm -cpu host -smp 4 -m 6144 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file="$WORK/vars.fd" \
+            -drive file="$WORK/haos.qcow2",if=virtio,format=qcow2 \
+            -netdev "user,id=net0$FWD" -device virtio-net-pci,netdev=net0 \
+            -display none -serial "file:$WORK/serial.log" \
+            -daemonize -pidfile "$WORK/qemu.pid"
+          echo "QEMU pid $(cat "$WORK/qemu.pid")"
+
+      # Installed while HAOS's first boot downloads Home Assistant Core.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet requests websocket-client
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Install Playwright
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Wait for Home Assistant Core
+        timeout-minutes: 45
+        run: python3 e2e/scripts/haos.py wait-core --timeout 2580
+
+      - name: Onboard Home Assistant
+        run: python3 e2e/scripts/haos.py onboard --state "$HAOS_STATE"
+
+      - name: Install Plenum (Beta) and the SSH add-on
+        timeout-minutes: 20
+        run: |
+          ssh-keygen -q -t ed25519 -N "" -f "$WORK/id_ed25519"
+          python3 e2e/scripts/haos.py install --state "$HAOS_STATE" --ssh-key "$WORK/id_ed25519.pub"
+
+      # The card reads this certificate through the add-on's /ssl mount. It is
+      # written over SSH because nothing else can write the Supervisor's SSL
+      # folder from outside the VM.
+      - name: Write a self-signed certificate to the SSL folder
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+            -subj "/CN=plenum-haos.test" \
+            -addext "subjectAltName=DNS:plenum-haos.test,DNS:localhost,IP:127.0.0.1" \
+            -keyout "$WORK/privkey.pem" -out "$WORK/fullchain.pem"
+          ssh_vm() {
+            ssh -i "$WORK/id_ed25519" -p 2222 -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 root@127.0.0.1 "$@"
+          }
+          for attempt in $(seq 1 30); do
+            ssh_vm true && break
+            echo "SSH add-on not answering yet ($attempt/30)"
+            sleep 10
+          done
+          ssh_vm 'cat > /ssl/fullchain.pem' < "$WORK/fullchain.pem"
+          ssh_vm 'cat > /ssl/privkey.pem' < "$WORK/privkey.pem"
+          ssh_vm 'ls -l /ssl'
+
+      - name: Start Plenum (Beta)
+        timeout-minutes: 15
+        run: python3 e2e/scripts/haos.py start --state "$HAOS_STATE"
+
+      - name: Check what the Supervisor reports
+        run: python3 e2e/scripts/haos.py check --state "$HAOS_STATE"
+
+      - name: Test Plenum through Home Assistant
+        working-directory: e2e
+        run: npx playwright test -c haos/playwright.config.ts
+
+      - name: Record the versions tested
+        id: versions
+        if: always()
+        run: |
+          SUMMARY=$(python3 e2e/scripts/haos.py versions --state "$HAOS_STATE" 2>/dev/null \
+            || echo "HAOS ${{ steps.os.outputs.version }}")
+          echo "$SUMMARY"
+          echo "summary=$SUMMARY" >> "$GITHUB_OUTPUT"
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          python3 e2e/scripts/haos.py logs --state "$HAOS_STATE" --out "$WORK/logs" || true
+          mkdir -p "$WORK/logs"
+          cp "$WORK/serial.log" "$WORK/logs/serial-console.log" || true
+
+      - name: Upload logs and the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: haos-logs
+          path: |
+            /tmp/haos/logs/
+            e2e/haos/playwright-report/
+            e2e/haos/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop the VM
+        if: always()
+        run: kill "$(cat "$WORK/qemu.pid")" 2>/dev/null || true
+
+  # One issue, labelled haos-nightly, tracks a broken nightly run. A failed run
+  # notifies (opens the issue, or comments on it) when code outside the
+  # docs-only paths changed since the previous run, when the previous run
+  # passed, or when there is no previous run. The second rule makes a break
+  # caused by a new HAOS, Supervisor or Core release, with no code change,
+  # notify once instead of staying quiet until the next code change. A failure
+  # after a failure with no code change stays quiet; it is still red in the
+  # Actions tab and on the README badge. A passing run closes the issue.
+  notify:
+    name: Report the nightly result
+    needs: haos
+    if: >-
+      always() && github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.haos.result == 'success' || needs.haos.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the previous run's commit, to diff against
+
+      - name: Open, update or close the haos-nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RESULT: ${{ needs.haos.result }}
+          VERSIONS: ${{ needs.haos.outputs.versions }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          JOB_NAME: Home Assistant OS
+          # The docs-only paths every other workflow skips (lint.yml `changes`).
+          DOCS_ONLY: '^(docs/|\.claude/|\.jules/|\.vscode/|screenshots/|e2e/screenshots/)|^[^/]+\.md$'
+        run: |
+          set -euo pipefail
+
+          # The previous finished run on main (nightly or manual), judged by its
+          # test job alone so a failed notify step never counts as a failure.
+          PREV_SHA=""
+          PREV_RESULT=""
+          RUNS=$(gh api "repos/$REPO/actions/workflows/haos-nightly.yml/runs?branch=main&status=completed&per_page=30" \
+            --jq ".workflow_runs[] | select(.id != $RUN_ID and (.event == \"schedule\" or .event == \"workflow_dispatch\")) | \"\(.id) \(.head_sha)\"")
+          while read -r ID SHA; do
+            [ -n "$ID" ] || continue
+            CONCLUSION=$(gh api "repos/$REPO/actions/runs/$ID/jobs" \
+              --jq ".jobs[] | select(.name == \"$JOB_NAME\") | .conclusion")
+            if [ "$CONCLUSION" = "success" ] || [ "$CONCLUSION" = "failure" ]; then
+              PREV_SHA=$SHA
+              PREV_RESULT=$CONCLUSION
+              break
+            fi
+          done <<< "$RUNS"
+          echo "This run: $RESULT at $HEAD_SHA. Previous run: ${PREV_RESULT:-none} at ${PREV_SHA:-none}."
+
+          ISSUE=$(gh api "repos/$REPO/issues?labels=haos-nightly&state=open&per_page=1" --jq '.[0].number // empty')
+
+          if [ "$RESULT" = "success" ]; then
+            if [ -n "$ISSUE" ]; then
+              gh api "repos/$REPO/issues/$ISSUE/comments" --silent \
+                -f body="The nightly Home Assistant OS test passed again: $RUN_URL (${VERSIONS:-versions unknown}, commit \`${HEAD_SHA:0:7}\`). Closing."
+              gh api -X PATCH "repos/$REPO/issues/$ISSUE" --silent -f state=closed -f state_reason=completed
+              echo "Closed #$ISSUE."
+            fi
+            exit 0
+          fi
+
+          # Failed: decide whether this run notifies.
+          CODE_CHANGED=unknown
+          CHANGES=""
+          if [ -n "$PREV_SHA" ]; then
+            if git cat-file -e "$PREV_SHA^{commit}" 2>/dev/null; then
+              # Captured, not piped into grep -q: under pipefail an early exit
+              # there would make the pipeline fail and read as "no change".
+              NOT_DOCS=$(git diff --name-only "$PREV_SHA" "$HEAD_SHA" | grep -vE "$DOCS_ONLY" || true)
+              if [ -n "$NOT_DOCS" ]; then
+                CODE_CHANGED=yes
+                # shellcheck disable=SC2016 # the backticks are Markdown
+                CHANGES=$(git log -n 30 --no-merges --format='- `%h` %s' "$PREV_SHA..$HEAD_SHA")
+              else
+                CODE_CHANGED=no
+              fi
+            fi
+          fi
+
+          REASONS=""
+          if [ -z "$PREV_SHA" ]; then
+            REASONS="There is no earlier finished run to compare with."
+          else
+            if [ "$PREV_RESULT" = "success" ]; then
+              REASONS="The previous run passed at \`${PREV_SHA:0:7}\`."
+            fi
+            if [ "$CODE_CHANGED" = "yes" ]; then
+              REASONS="$REASONS Code changed since the previous run at \`${PREV_SHA:0:7}\`."
+            elif [ "$CODE_CHANGED" = "unknown" ]; then
+              REASONS="$REASONS The previous run's commit \`${PREV_SHA:0:7}\` is not in main's history, so code may have changed."
+            fi
+          fi
+          if [ -z "$REASONS" ]; then
+            echo "Failed again with no code change since the failed run at ${PREV_SHA:0:7}: not notifying."
+            exit 0
+          fi
+
+          BODY="The nightly Home Assistant OS test failed: $RUN_URL
+
+          - Commit: \`${HEAD_SHA:0:7}\`
+          - Tested: ${VERSIONS:-versions unknown}
+          - Why this notified: ${REASONS# }"
+          if [ -n "$CHANGES" ]; then
+            BODY="$BODY
+
+          Commits since the previous run:
+          $CHANGES"
+          fi
+          BODY="$BODY
+
+          The run's \`haos-logs\` artifact holds the Supervisor, Core and add-on logs, the VM's serial console and the Playwright report. This issue closes itself when a nightly run passes."
+
+          if [ -n "$ISSUE" ]; then
+            gh api "repos/$REPO/issues/$ISSUE/comments" --silent -f body="$BODY"
+            echo "Commented on #$ISSUE."
+          else
+            gh api "repos/$REPO/labels/haos-nightly" --silent 2>/dev/null ||
+              gh api "repos/$REPO/labels" --silent -f name=haos-nightly -f color=d93f0b \
+                -f description="The nightly Home Assistant OS test is failing"
+            NEW=$(gh api "repos/$REPO/issues" -f title="Nightly Home Assistant OS test is failing" \
+              -f body="$BODY" -f "labels[]=haos-nightly" --jq .number)
+            echo "Opened #$NEW."
+          fi
