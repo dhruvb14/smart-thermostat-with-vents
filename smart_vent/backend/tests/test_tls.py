@@ -294,6 +294,15 @@ class TestConfigure:
         assert stored[tls.KEY_TRIAL_UNTIL] == ""
         assert manager.serving_https is False
 
+    async def test_the_saved_cert_is_described_while_off(self, conn, tmp_path) -> None:
+        cert, key = write_pair(tmp_path)
+        manager, _, _ = _manager(conn)
+        await manager.boot()
+        await manager.configure(False, cert, key)
+        status = manager.status()
+        assert status["serving_https"] is False
+        assert status["certificate"]["subject"] == "plenum.example.test"
+
     async def test_saving_paths_while_off_does_not_restart(self, conn, tmp_path) -> None:
         manager, _, apply = _manager(conn)
         await manager.boot()

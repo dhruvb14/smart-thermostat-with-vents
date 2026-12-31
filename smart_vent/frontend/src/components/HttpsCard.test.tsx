@@ -262,12 +262,28 @@ describe("HttpsCard", () => {
         expires_soon: true,
       },
     });
-    expect(screen.getByTestId("https-certificate")).toHaveTextContent("*.example.test");
+    expect(screen.getByTestId("https-certificate")).toHaveTextContent(
+      "Serving the certificate for *.example.test"
+    );
     expect(
       screen.getByText(
         "This certificate expires within 14 days. Check that its renewal is working."
       )
     ).toBeInTheDocument();
+  });
+
+  it("shows a certificate found at the saved path before HTTPS is on", async () => {
+    await renderCard({
+      certificate: {
+        subject: "*.example.test",
+        names: ["*.example.test"],
+        not_after: "2099-02-01T00:00:00+00:00",
+        expires_soon: false,
+      },
+    });
+    expect(screen.getByTestId("https-certificate")).toHaveTextContent(
+      "Found a certificate at this path for *.example.test"
+    );
   });
 
   it("falls back to the subject when the certificate has no names", async () => {

@@ -281,7 +281,9 @@ export default function HttpsCard() {
           {status?.certificate && (
             <div style={{ margin: ".75rem 0", fontSize: ".9rem" }} data-testid="https-certificate">
               <div>
-                Certificate for{" "}
+                {status.serving_https
+                  ? "Serving the certificate for "
+                  : "Found a certificate at this path for "}
                 <strong>
                   {(status.certificate.names.length
                     ? status.certificate.names

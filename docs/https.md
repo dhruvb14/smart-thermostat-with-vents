@@ -15,7 +15,9 @@ The Supervisor does not let an add-on mount an arbitrary folder from the host. A
 | `/ssl` | Home Assistant's SSL folder. The Let's Encrypt add-on writes `fullchain.pem` and `privkey.pem` here. |
 | `/share` | Home Assistant's share folder, for a certificate kept anywhere else. |
 
-The Settings card is prefilled with `/ssl/fullchain.pem` and `/ssl/privkey.pem`, so with the Let's Encrypt add-on (wildcard or not) there is nothing to type. For a certificate elsewhere, copy it under `/share` (for example with the Samba or File editor add-on) and enter that path, such as `/share/certs/plenum/fullchain.pem`.
+This is the same mapping the official Let's Encrypt, Mosquitto and NGINX add-ons use (`map: ssl, share`). The Supervisor bind-mounts the host's SSL folder at `/ssl` (`DockerApp.mounts`, `source=sys_config.path_extern_ssl`); the optional `path` key only moves where it appears inside the container, never which host folder it is. See [App configuration, `map`](https://developers.home-assistant.io/docs/apps/configuration).
+
+The Settings card is prefilled with `/ssl/fullchain.pem` and `/ssl/privkey.pem`, so with the Let's Encrypt add-on (wildcard or not) there is nothing to type. As soon as a path is saved, the card shows the certificate it found there (names and expiry), before HTTPS is turned on, so you can check the mount and path first. For a certificate elsewhere, copy it under `/share` (for example with the Samba or File editor add-on) and enter that path, such as `/share/certs/plenum/fullchain.pem`.
 
 To reach the HTTPS ports, publish them in the Plenum add-on's **Configuration → Network** section: a host port for `8099/tcp` (web UI) and, if you use MCP, `9099/tcp`. The hostname you browse to must be one the certificate covers.
 
@@ -51,7 +53,7 @@ Turning HTTPS **off** takes effect at once, with no trial.
 
 ## Renewals and broken certificates
 
-- **Renewals.** Plenum checks the two files every 5 minutes. When they change, it loads the new certificate for new connections, with no restart and no dropped connections. A renewal that does not load (a half-written file, a key that does not match) is logged, and the previous certificate stays in use.
+- **Renewals.** The Let's Encrypt add-on does not renew on its own: it runs once and stops, and renews only when it is started again within 30 days of expiry, so start it on a schedule (an automation calling `hassio.addon_start`). Plenum checks the two files every 5 minutes. When they change, it loads the new certificate for new connections, with no restart and no dropped connections. A renewal that does not load (a half-written file, a key that does not match) is logged, and the previous certificate stays in use.
 - **Broken at start-up.** If HTTPS is on but the certificate no longer loads when Plenum starts, it serves HTTP, turns the setting off, and shows why on the card. Turn it on again once the files are fixed.
 - The card shows the certificate's names and expiry date, with a warning from 14 days before it expires.
 

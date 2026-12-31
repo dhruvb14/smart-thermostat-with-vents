@@ -371,7 +371,10 @@ class TlsManager:
             "trial_until": s.trial_until.isoformat() if s.trial_until else None,
             "trial_seconds": int(self._trial_seconds),
             "last_error": ERROR_MESSAGES.get(s.last_error) if s.last_error else None,
-            "certificate": describe_cert(s.certfile) if self.serving_https else None,
+            # Described even while HTTP is served, so the card can show that
+            # the saved path really reaches a certificate (that the /ssl mount
+            # works) before anyone turns HTTPS on.
+            "certificate": describe_cert(s.certfile),
         }
 
 
