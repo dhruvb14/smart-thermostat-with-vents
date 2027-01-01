@@ -49,7 +49,9 @@ jobs:
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
-          PACKAGE="${REPO#*/}" # strip "owner/" → bare package name
+          # strip "owner/" → bare package name; GHCR names are lowercase,
+          # while github.repository keeps the repo's case ("Plenum").
+          PACKAGE=$(echo "${REPO#*/}" | tr '[:upper:]' '[:lower:]')
           CUTOFF=$(date -u -d "${RETENTION_DAYS} days ago" +%s)
           echo "Package: ${PACKAGE} (owner ${OWNER})"
           echo "Deleting ci-* versions updated before $(date -u -d "@${CUTOFF}")"
