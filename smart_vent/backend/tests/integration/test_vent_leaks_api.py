@@ -270,4 +270,5 @@ class TestVentLeaksReset:
             aiosqlite.connect(db_path) as conn,
             conn.execute("SELECT COUNT(*) FROM vent_leak_resets") as cur,
         ):
-            assert (await cur.fetchone())[0] == 0
+            row = await cur.fetchone()
+            assert row is not None and row[0] == 0
