@@ -37,7 +37,7 @@ test("room configure — sensors & vents page", async ({ page }) => {
 // room (the backend is untouched). Both cycle types leak, so the goldens cover
 // the "rose … above" and the "fell … below" wording. Full-page goldens, so the
 // cards are seen in place on the room's page, then the "I fixed it" restart,
-// whose POST is answered in the browser too (a fixed restart time, and no
+// whose POST is answered in the browser too (a fixed restart time and no
 // restart row left behind to leak into the other specs' goldens).
 const LEAKS = {
   window_days: 14,
