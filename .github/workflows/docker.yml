@@ -72,8 +72,13 @@ jobs:
         id: branch-check
         run: |
           # The merge commit message for a release PR follows "Merge pull request #N from owner/release/vX.Y.Z"
+          # A merge commit's subject names the branch ("Merge pull request #N
+          # from owner/release/vX.Y.Z"); a squash merge's subject is the PR title
+          # release-pr.yml sets, "Release vX.Y.Z (#N)". Match both: matching only
+          # the first let every squash-merged release rebuild and re-push the
+          # tags container-ci had already published.
           MERGE_MSG=$(git log -1 --pretty=%s)
-          if echo "$MERGE_MSG" | grep -qE 'release/v[0-9]+\.[0-9]+\.[0-9]+';
+          if echo "$MERGE_MSG" | grep -qE 'release/v[0-9]+\.[0-9]+\.[0-9]+|^Release v[0-9]+\.[0-9]+\.[0-9]+ \(#[0-9]+\)$';
            then
             echo "is_release_merge=true" >> "$GITHUB_OUTPUT"
             echo "Release PR merge detected — skipping build (image already published)"
@@ -103,7 +108,11 @@ jobs:
             | sed 's/version:[[:space:]]*//' \
             | tr -d '"')
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Building image version: ${VERSION}"
+          # Image references must be lowercase, and github.repository keeps the
+          # repo's case ("dhruvb14/Plenum"), so lowercase it as container-ci does.
+          IMAGE=$(echo "${REGISTRY}/${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "Building image ${IMAGE}:${VERSION}"
 
       - name: Set up QEMU
         if: |
@@ -137,7 +146,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+            ${{ steps.version.outputs.image }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max

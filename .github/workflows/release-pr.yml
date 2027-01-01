@@ -225,6 +225,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           BRANCH="release/${TAG}"
+          # GHCR image names are lowercase; github.repository keeps the case.
+          IMAGE_REPO=$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')
 
           # Build PR body into a temp file to avoid multi-line YAML string issues
           {
@@ -236,7 +238,7 @@ jobs:
             cat /tmp/contributors.txt
             printf "\n---\n\n"
             printf "**Merging this PR will:**\n"
-            printf -- "- Publish \`ghcr.io/%s:%s\` and \`ghcr.io/%s:latest\` to the GitHub Container Registry\n" "${REPO}" "${VERSION}" "${REPO}"
+            printf -- "- Publish \`ghcr.io/%s:%s\` and \`ghcr.io/%s:latest\` to the GitHub Container Registry\n" "${IMAGE_REPO}" "${VERSION}" "${IMAGE_REPO}"
             printf -- "- Make the new version available to Home Assistant Supervisor\n"
           } > /tmp/pr_body.md
 
