@@ -1310,11 +1310,20 @@ export interface VentLeaks {
   min_events: number;
   min_rate: number;
   deadband_f: number;
+  // ISO-8601 UTC: when the count was restarted after a fix, while that is
+  // inside the window; null otherwise.
+  counting_since: string | null;
   modes: VentLeakMode[];
 }
 
 export const getVentLeaks = (roomId: string) =>
   api<VentLeaks>(`/api/rooms/${encodeURIComponent(roomId)}/vent-leaks`);
+
+// "I fixed it": start the room's leak count over from now. Returns the new counts.
+export const resetVentLeaks = (roomId: string) =>
+  api<VentLeaks>(`/api/rooms/${encodeURIComponent(roomId)}/vent-leaks/reset`, {
+    method: "POST",
+  });
 
 // Thermostat availability (Issue #267). /api/thermostat-health lists the
 // registered thermostats whose climate entity is currently unavailable in

@@ -119,6 +119,7 @@ beforeEach(() => {
     min_events: 5,
     min_rate: 0.25,
     deadband_f: 0.5,
+    counting_since: null,
     modes: [],
   });
   vi.mocked(api.getOutsideTempEntity).mockResolvedValue({
@@ -808,6 +809,7 @@ describe("Rooms configure view — leaky-vent warning (#806)", () => {
       min_events: 5,
       min_rate: 0.25,
       deadband_f: 2,
+      counting_since: null,
       modes: [
         {
           mode: "heating",

@@ -102,6 +102,7 @@ class TestVentLeaksApi:
             "min_events": 5,
             "min_rate": 0.25,
             "deadband_f": 0.5,  # the thermostat default, no room override
+            "counting_since": None,
             "modes": [
                 {
                     "mode": "heating",
@@ -189,3 +190,84 @@ class TestVentLeaksApi:
         office_body = await (await client.get(f"/api/rooms/{office}/vent-leaks")).json()
         assert _mode(office_body, "heating")["leak_cycles"] == 6
         assert _mode(office_body, "heating")["warning"] is True
+
+
+class TestVentLeaksReset:
+    @pytest.mark.asyncio
+    async def test_unknown_room_is_404(self, client) -> None:
+        resp = await client.post("/api/rooms/nope/vent-leaks/reset")
+        assert resp.status == 404
+        assert (await resp.json())["error"] == "Room not found"
+
+    @pytest.mark.asyncio
+    async def test_reset_clears_the_warning_and_counts_only_later_cycles(
+        self, client, db_path
+    ) -> None:
+        room_id = await _room(client, deadband_override=2.0)
+        now = datetime.now(UTC)
+        async with aiosqlite.connect(db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            for i in range(5):
+                await _seed_cycle(conn, f"leak{i}", room_id, started=now - timedelta(days=i + 1))
+        before = await (await client.get(f"/api/rooms/{room_id}/vent-leaks")).json()
+        assert _mode(before, "heating")["warning"] is True
+
+        resp = await client.post(f"/api/rooms/{room_id}/vent-leaks/reset")
+        assert resp.status == 200
+        after = await resp.json()
+        since = datetime.fromisoformat(after["counting_since"])
+        assert now <= since <= datetime.now(UTC)
+        assert _mode(after, "heating") == {
+            "mode": "heating",
+            "closed_cycles": 0,
+            "leak_cycles": 0,
+            "max_past_target_f": None,
+            "warning": False,
+        }
+
+        # A cycle after the restart counts; the GET reports the same restart.
+        async with aiosqlite.connect(db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            await _seed_cycle(conn, "new", room_id, started=since + timedelta(seconds=1))
+        later = await (await client.get(f"/api/rooms/{room_id}/vent-leaks")).json()
+        assert later["counting_since"] == after["counting_since"]
+        assert (
+            _mode(later, "heating")["closed_cycles"],
+            _mode(later, "heating")["leak_cycles"],
+        ) == (
+            1,
+            1,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_restart_older_than_the_window_no_longer_matters(self, client, db_path) -> None:
+        room_id = await _room(client, deadband_override=2.0)
+        now = datetime.now(UTC)
+        async with aiosqlite.connect(db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            await db.set_vent_leak_reset(conn, room_id, now - timedelta(days=20))
+            for i in range(5):
+                await _seed_cycle(conn, f"leak{i}", room_id, started=now - timedelta(days=i + 1))
+        body = await (await client.get(f"/api/rooms/{room_id}/vent-leaks")).json()
+        assert body["counting_since"] is None
+        assert _mode(body, "heating")["warning"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_second_reset_moves_the_start_and_room_delete_drops_it(
+        self, client, db_path
+    ) -> None:
+        room_id = await _room(client)
+        first = await (await client.post(f"/api/rooms/{room_id}/vent-leaks/reset")).json()
+        second = await (await client.post(f"/api/rooms/{room_id}/vent-leaks/reset")).json()
+        assert second["counting_since"] > first["counting_since"]
+        async with aiosqlite.connect(db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            assert await db.get_vent_leak_reset(conn, room_id) == datetime.fromisoformat(
+                second["counting_since"]
+            )
+        assert (await client.delete(f"/api/rooms/{room_id}")).status in (200, 204)
+        async with (
+            aiosqlite.connect(db_path) as conn,
+            conn.execute("SELECT COUNT(*) FROM vent_leak_resets") as cur,
+        ):
+            assert (await cur.fetchone())[0] == 0

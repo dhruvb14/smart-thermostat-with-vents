@@ -492,6 +492,13 @@ class VentLeaksSchema(Schema):
             "description": "The room's deadband (°F delta): its override, else the thermostat's"
         }
     )
+    counting_since = fields.Str(
+        allow_none=True,
+        metadata={
+            "description": "ISO-8601 UTC time the count was restarted (POST …/vent-leaks/reset), "
+            "while that is inside the window; null otherwise"
+        },
+    )
     modes = fields.List(fields.Nested(VentLeakModeSchema))
 
 

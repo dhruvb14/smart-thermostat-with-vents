@@ -39,6 +39,8 @@ How it is counted, over the last **14 days** of finished cycles:
 - A **leak** is a closed-vent cycle where a per-minute reading of the room (with its **temperature offset** applied, as the engine reads it) went more than the room's **deadband** past target while the vent was closed: above target in heating, below it in cooling. The deadband is the room's own override if set, otherwise the thermostat's.
 - The warning shows when there are at least **5** leaks **and** they are at least **25%** of the room's closed-vent cycles of that type. It clears by itself once that is no longer true.
 
+**After a fix**, press **I fixed it, start counting again** on the warning and confirm. Heating and cooling cycles from before that moment stop counting for this room, so the warning clears at once. Until the restart is 14 days old, a note shows the new count as it builds (for example *Leak count restarted 1/1/2027, 6:15 PM. Since then, 0 of 3 heating and 0 of 0 cooling cycles with this room's vent closed went more than 2°F past target*), so you can see whether the fix worked. If the room keeps leaking, the warning comes back under the same rule. The API is `POST /api/rooms/{room_id}/vent-leaks/reset`; the GET reports the restart as `counting_since`.
+
 The thresholds are fixed for now. Only readings taken while the cycle runs are counted, so a room that keeps drifting after the cycle ends may leak more than the count shows. The same numbers are available from `GET /api/rooms/{room_id}/vent-leaks` and its MCP tool.
 
 ## What happens on failure

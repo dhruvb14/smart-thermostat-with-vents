@@ -66,6 +66,7 @@ const NO_LEAKS: api.VentLeaks = {
   min_events: 5,
   min_rate: 0.25,
   deadband_f: 0.5,
+  counting_since: null,
   modes: [],
 };
 

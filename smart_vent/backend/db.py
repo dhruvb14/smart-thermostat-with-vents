@@ -388,6 +388,13 @@ CREATE TABLE IF NOT EXISTS cycle_vent_events (
     reason TEXT
 );
 
+-- Leaky-vent warning restart (Issue #806): once a user fixes a vent they
+-- restart the count, and cycles started before reset_at are not counted.
+CREATE TABLE IF NOT EXISTS vent_leak_resets (
+    room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+    reset_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS system_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -2779,6 +2786,25 @@ async def insert_cycle_vent_event(
         """INSERT INTO cycle_vent_events(cycle_id,timestamp,entity_id,room_id,action,reason)
            VALUES(?,?,?,?,?,?)""",
         (cycle_id, timestamp.replace(tzinfo=None).isoformat(), entity_id, room_id, action, reason),
+    )
+    await conn.commit()
+
+
+async def get_vent_leak_reset(conn: aiosqlite.Connection, room_id: str) -> datetime | None:
+    """When the room's leak count was last restarted (Issue #806), or None."""
+    async with conn.execute(
+        "SELECT reset_at FROM vent_leak_resets WHERE room_id=?", (room_id,)
+    ) as cur:
+        row = await cur.fetchone()
+    return _dt(row["reset_at"]) if row else None
+
+
+async def set_vent_leak_reset(conn: aiosqlite.Connection, room_id: str, at: datetime) -> None:
+    """Restart the room's leak count from *at* (Issue #806)."""
+    await conn.execute(
+        "INSERT INTO vent_leak_resets(room_id, reset_at) VALUES(?, ?) "
+        "ON CONFLICT(room_id) DO UPDATE SET reset_at=excluded.reset_at",
+        (room_id, _dts(at)),
     )
     await conn.commit()
 
