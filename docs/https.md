@@ -33,7 +33,7 @@ docker run -d \
   -v /etc/letsencrypt/live/example.com:/ssl:ro \
   -e DATA_DIR=/data \
   ...
-  ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+  ghcr.io/dhruvb14/plenum:latest
 ```
 
 Certbot's `live/` folder holds symlinks into `archive/`. Mount the parent folder (`/etc/letsencrypt`) instead if the links do not resolve inside the container, and enter `/ssl/live/example.com/fullchain.pem`.

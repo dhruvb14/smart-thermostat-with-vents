@@ -1,8 +1,8 @@
 name: "Plenum"
 description: "HVAC zoning controller — drives HA cover entities and climate thermostats for per-room comfort"
-version: "0.44.1"
+version: "0.45.0"
 slug: "plenum"
-image: "ghcr.io/dhruvb14/smart-thermostat-with-vents"
+image: "ghcr.io/dhruvb14/plenum"
 url: "https://github.com/dhruvb14/smart-thermostat-with-vents"
 arch:
   - aarch64

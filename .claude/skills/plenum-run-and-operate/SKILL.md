@@ -102,7 +102,7 @@ invalid and Plenum fell back to the OS offset. See `docs/time-zones.md`.
 ## Mode 2 — Docker standalone
 
 ```bash
-docker pull ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+docker pull ghcr.io/dhruvb14/plenum:latest
 
 docker run -d \
   --name smart-vent \
@@ -113,7 +113,7 @@ docker run -d \
   -e HA_TOKEN=your_long_lived_token \
   -e TIMEZONE=America/New_York \
   -e REQUIRE_AUTH=false \
-  ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+  ghcr.io/dhruvb14/plenum:latest
 ```
 
 Then open `http://localhost:8099`. Add `-p 9099:9099` if you want MCP. This
