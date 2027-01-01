@@ -136,7 +136,7 @@ docker run -d \
   -e OIDC_CLIENT_ID=plenum \
   -e OIDC_CLIENT_SECRET=your_client_secret \
   -e PLENUM_EXTERNAL_URL=https://plenum.example.com \
-  ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+  ghcr.io/dhruvb14/plenum:latest
 ```
 
 `TIMEZONE` is the house's zone: Plenum shows and accepts every time in it, whichever zone a signed-in user browses from ([Time zones](./time-zones.md)).

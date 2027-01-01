@@ -162,7 +162,7 @@ Then:
 Pull the image built by GitHub Actions:
 
 ```bash
-docker pull ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+docker pull ghcr.io/dhruvb14/plenum:latest
 ```
 
 Run it:
@@ -177,7 +177,7 @@ docker run -d \
   -e HA_TOKEN=your_long_lived_token \
   -e TIMEZONE=America/New_York \
   -e REQUIRE_AUTH=false \
-  ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
+  ghcr.io/dhruvb14/plenum:latest
 ```
 
 > **Important:** `run.sh` defaults `DATA_DIR` to `/config`, not `/data` — without `-e DATA_DIR=/data` above, the app writes `app.db` inside the container instead of your mounted volume, and every restart wipes your configuration. Likewise, the timezone variable is `TIMEZONE`, not `TZ` — `run.sh` overwrites `TZ` from `TIMEZONE` unconditionally, so setting `-e TZ=...` alone has no effect and schedules will evaluate in UTC.
@@ -422,9 +422,9 @@ Data is persisted in SQLite via `aiosqlite`. No external services or cloud depen
 Built automatically by GitHub Actions on every push to `main` and on `v*.*.*` tags.
 
 ```
-ghcr.io/dhruvb14/smart-thermostat-with-vents:latest
-ghcr.io/dhruvb14/smart-thermostat-with-vents:sha-<commit>
-ghcr.io/dhruvb14/smart-thermostat-with-vents:1.2.3   # on version tags
+ghcr.io/dhruvb14/plenum:latest
+ghcr.io/dhruvb14/plenum:sha-<commit>
+ghcr.io/dhruvb14/plenum:1.2.3   # on version tags
 ```
 
 ---
