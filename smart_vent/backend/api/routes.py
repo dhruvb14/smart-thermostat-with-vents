@@ -24,7 +24,18 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from .. import auth, db, demo_seed, oidc, schedule_rules, scopes, session, tls, tz
+from .. import (
+    auth,
+    db,
+    demo_seed,
+    oidc,
+    schedule_rules,
+    scopes,
+    session,
+    tls,
+    tz,
+    vent_leaks,
+)
 from ..engine import room_manager
 from ..models import (
     VALID_CONTROL_METHODS,
@@ -1376,6 +1387,50 @@ async def list_vents(request: web.Request) -> web.Response:
     conn = await get_conn(request)
     vents = await db.get_room_vents(conn, request.match_info["room_id"])
     return json_response([v.__dict__ for v in vents])
+
+
+@docs(tags=["vents"], summary="Leaky-vent warning for a room (Issue #806)")
+@response_schema(schemas.VentLeaksSchema)
+@routes.get("/api/rooms/{room_id}/vent-leaks")
+async def get_vent_leaks(request: web.Request) -> web.Response:
+    """How often this room went past target with its vent closed (Issue #806).
+
+    For heating and cooling separately, over the last ``window_days`` days of
+    finished cycles: how many cycles closed this room's vent, how many of those
+    saw the room go more than its deadband past target while the vent was
+    closed, and whether that is often enough to warn. Plenum never ends or
+    slows a cycle for this; the warning is for the user to fix the cause.
+    """
+    conn = await get_conn(request)
+    room = await db.get_room(conn, request.match_info["room_id"])
+    if not room:
+        return error("Room not found", 404)
+    tc = await db.get_thermostat_config(conn, room.thermostat_entity_id)
+    band = room.deadband_override if room.deadband_override is not None else tc.deadband
+    since = datetime.now(UTC) - timedelta(days=vent_leaks.LEAK_WINDOW_DAYS)
+    cycles = await db.get_room_leak_cycles(conn, room.id, since)
+    modes = []
+    for mode in vent_leaks.MODES:
+        m = vent_leaks.summarize(cycles, mode, band, room.temp_offset)
+        modes.append(
+            {
+                "mode": m.mode,
+                "closed_cycles": m.closed_cycles,
+                "leak_cycles": m.leak_cycles,
+                "max_past_target_f": m.max_past_target,
+                "warning": m.warning,
+            }
+        )
+    return json_response(
+        {
+            "room_id": room.id,
+            "window_days": vent_leaks.LEAK_WINDOW_DAYS,
+            "min_events": vent_leaks.LEAK_MIN_EVENTS,
+            "min_rate": vent_leaks.LEAK_MIN_RATE,
+            "deadband_f": band,
+            "modes": modes,
+        }
+    )
 
 
 @docs(tags=["vents"], summary="Add a vent to a room")

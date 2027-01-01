@@ -36,6 +36,7 @@ from .models import (
     Schedule,
     ThermostatConfig,
 )
+from .vent_leaks import LeakCycle
 
 log = logging.getLogger(__name__)
 
@@ -2780,6 +2781,71 @@ async def insert_cycle_vent_event(
         (cycle_id, timestamp.replace(tzinfo=None).isoformat(), entity_id, room_id, action, reason),
     )
     await conn.commit()
+
+
+async def get_room_leak_cycles(
+    conn: aiosqlite.Connection, room_id: str, since: datetime
+) -> list[LeakCycle]:
+    """Finished cycles since *since* that *room_id* took part in as an active
+    room, with its vent events and temperature samples (Issue #806).
+
+    Overflow rows (Issue #237) are left out: their vents were opened on
+    purpose, so their temperatures say nothing about a closed vent. So are the
+    ``demo-`` cycles (Issue #442).
+    """
+    async with conn.execute(
+        "SELECT cl.id, cl.mode, cl.ended_at, rcs.target_temp "
+        "FROM cycle_logs cl JOIN room_cycle_states rcs ON rcs.cycle_id = cl.id "
+        "WHERE rcs.room_id = ? AND rcs.role = 'active' AND cl.ended_at IS NOT NULL "
+        "AND cl.started_at >= ? AND cl.id NOT LIKE 'demo-%' "
+        "ORDER BY cl.started_at ASC",
+        (room_id, _dts(since)),
+    ) as cur:
+        cycle_rows = await cur.fetchall()
+
+    # Only the room's own rows of cycles in the window; the cycle filter is the
+    # same as above so a row here always belongs to a cycle listed there.
+    # ``CROSS JOIN`` makes SQLite walk the (small) cycle list first and reach
+    # the child rows through their ``(cycle_id, …)`` indexes, instead of
+    # scanning every temperature sample for the room id.
+    def window(table: str) -> str:
+        return (
+            f"FROM cycle_logs cl CROSS JOIN {table} t ON t.cycle_id = cl.id "
+            "WHERE t.room_id = ? AND cl.ended_at IS NOT NULL AND cl.started_at >= ? "
+            "AND cl.id NOT LIKE 'demo-%' "
+        )
+
+    events: dict[str, list[tuple[datetime, str]]] = {}
+    async with conn.execute(
+        "SELECT t.cycle_id, t.timestamp, t.action "
+        + window("cycle_vent_events")
+        + "ORDER BY t.timestamp ASC, t.id ASC",
+        (room_id, _dts(since)),
+    ) as cur:
+        for r in await cur.fetchall():
+            events.setdefault(r["cycle_id"], []).append((_dt_required(r["timestamp"]), r["action"]))
+    samples: dict[str, list[tuple[datetime, float]]] = {}
+    async with conn.execute(
+        "SELECT t.cycle_id, t.timestamp, t.room_temp "
+        + window("cycle_temp_samples")
+        + "AND t.room_temp IS NOT NULL ORDER BY t.timestamp ASC, t.id ASC",
+        (room_id, _dts(since)),
+    ) as cur:
+        for r in await cur.fetchall():
+            samples.setdefault(r["cycle_id"], []).append(
+                (_dt_required(r["timestamp"]), r["room_temp"])
+            )
+    return [
+        LeakCycle(
+            cycle_id=r["id"],
+            mode=r["mode"],
+            ended_at=_dt_required(r["ended_at"]),
+            target_temp=r["target_temp"],
+            vent_events=events.get(r["id"], []),
+            samples=samples.get(r["id"], []),
+        )
+        for r in cycle_rows
+    ]
 
 
 async def get_cycle_vent_events(conn: aiosqlite.Connection, cycle_id: str) -> list[CycleVentEvent]:

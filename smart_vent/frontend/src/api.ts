@@ -1290,6 +1290,32 @@ export const setSensorStaleness = (stale_after_min: number) =>
 
 export const getSensorHealth = () => api<SensorHealth>("/api/sensor-health");
 
+// Leaky-vent warning (Issue #806). For heating and cooling separately: how many
+// finished cycles in the last `window_days` days closed this room's vent, and
+// in how many of those the room still went more than its deadband past target
+// (above in heating, below in cooling) with the vent closed. `warning` is the
+// backend's verdict (>= min_events and >= min_rate). Temperatures are °F
+// deltas; convert with `toDisplayDelta`.
+export interface VentLeakMode {
+  mode: "heating" | "cooling";
+  closed_cycles: number;
+  leak_cycles: number;
+  max_past_target_f: number | null;
+  warning: boolean;
+}
+
+export interface VentLeaks {
+  room_id: string;
+  window_days: number;
+  min_events: number;
+  min_rate: number;
+  deadband_f: number;
+  modes: VentLeakMode[];
+}
+
+export const getVentLeaks = (roomId: string) =>
+  api<VentLeaks>(`/api/rooms/${encodeURIComponent(roomId)}/vent-leaks`);
+
 // Thermostat availability (Issue #267). /api/thermostat-health lists the
 // registered thermostats whose climate entity is currently unavailable in
 // Home Assistant — used by the Dashboard banner, mirroring the stale-sensors

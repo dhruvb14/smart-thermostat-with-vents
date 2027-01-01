@@ -25,6 +25,22 @@ While no cycle runs, every vent in the zone is open, so the air handler always h
 
 The one exception is a [fan run](./fan-circulation.md#comfort-protection). A fan purge or circulation run may hold a room's vents closed so the moving air does not push that room past its target. The idle pass leaves those vents alone, and the run re-opens them when it ends. A hold never drops the zone below the [airflow floor](./safety.md#airflow-floor--dead-head-protection), and **Max vent closed** bounds it.
 
+## Leaky vents
+
+A cycle runs until its calling room reaches target. Plenum closes each other room's vent when that room reaches its own target, but a vent that does not seal, or a register Plenum does not control, still lets air in. Such a room keeps heating (or cooling) with its vent shut and can end well past its target. On a cold night an overheated room then wants cooling, and the [outdoor cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) blocks it.
+
+Plenum does **not** end or slow a cycle to protect that room: the calling room always reaches its target. Instead, the room's page (**Rooms → Configure sensors & vents**) shows a **Leaky vent** warning when this happens often, separately for heating and for cooling:
+
+> ⚠ **Leaky vent (heating):** in 7 of the 18 heating cycles in the last 14 days where this room's vent was closed, the room still rose more than 2°F above target (up to 4.5°F). Air is getting past the closed vent. Check the vent seal and look for registers Plenum doesn't control.
+
+How it is counted, over the last **14 days** of finished cycles:
+
+- A **closed-vent cycle** is a cycle the room took part in where Plenum closed its vent on reaching target, for the part of the cycle until the vent opened again (the minimum-runtime hold or a drift reopen) or the cycle ended. Rooms that were only opened to absorb air during the [minimum-runtime hold](./overflow-conditioning.md) do not count.
+- A **leak** is a closed-vent cycle where a per-minute reading of the room (with its **temperature offset** applied, as the engine reads it) went more than the room's **deadband** past target while the vent was closed: above target in heating, below it in cooling. The deadband is the room's own override if set, otherwise the thermostat's.
+- The warning shows when there are at least **5** leaks **and** they are at least **25%** of the room's closed-vent cycles of that type. It clears by itself once that is no longer true.
+
+The thresholds are fixed for now. Only readings taken while the cycle runs are counted, so a room that keeps drifting after the cycle ends may leak more than the count shows. The same numbers are available from `GET /api/rooms/{room_id}/vent-leaks` and its MCP tool.
+
 ## What happens on failure
 
 If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room.

@@ -711,6 +711,20 @@ describe("API Client", () => {
     expect(fetch).toHaveBeenCalledWith("/api/sensor-health", expect.anything());
   });
 
+  it("getVentLeaks fetches one room's leak counts, id escaped (#806)", async () => {
+    const body = {
+      room_id: "a/b",
+      window_days: 14,
+      min_events: 5,
+      min_rate: 0.25,
+      deadband_f: 2,
+      modes: [],
+    };
+    mockJsonResponse(body);
+    expect(await api.getVentLeaks("a/b")).toEqual(body);
+    expect(fetch).toHaveBeenCalledWith("/api/rooms/a%2Fb/vent-leaks", expect.anything());
+  });
+
   it("getThermostatHealth fetches the availability summary", async () => {
     mockJsonResponse({ thermostats: [] });
     await api.getThermostatHealth();

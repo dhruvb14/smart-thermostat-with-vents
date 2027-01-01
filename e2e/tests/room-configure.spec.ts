@@ -30,3 +30,54 @@ test("room configure — sensors & vents page", async ({ page }) => {
 
   await expect(configure).toHaveScreenshot("room-configure.png");
 });
+
+// The leaky-vent warning (#806) needs two weeks of cycle history the E2E stack
+// never builds, so rewrite the room's GET in the browser to report a leaking
+// room (the backend is untouched) and capture just the warning cards. Both
+// cycle types at once, so one golden covers the "rose … above" and the
+// "fell … below" wording.
+test("room configure — leaky-vent warning", async ({ page }) => {
+  await page.route("**/api/rooms/*/vent-leaks", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: {
+        ...body,
+        deadband_f: 2,
+        modes: [
+          {
+            mode: "heating",
+            closed_cycles: 18,
+            leak_cycles: 7,
+            max_past_target_f: 4.5,
+            warning: true,
+          },
+          {
+            mode: "cooling",
+            closed_cycles: 12,
+            leak_cycles: 5,
+            max_past_target_f: 3.6,
+            warning: true,
+          },
+        ],
+      },
+    });
+  });
+  await page.goto("/rooms");
+  await page.waitForSelector(".loading", { state: "detached", timeout: 15_000 });
+  await page.waitForLoadState("networkidle");
+  await page
+    .locator(".card")
+    .filter({ hasText: "Living Room" })
+    .first()
+    .getByRole("button", { name: /Configure sensors & vents/ })
+    .click();
+
+  const heating = page.getByTestId("vent-leak-heating");
+  const cooling = page.getByTestId("vent-leak-cooling");
+  await expect(heating).toContainText("rose more than");
+  await expect(cooling).toContainText("fell more than");
+  await expect(heating).toHaveScreenshot("room-vent-leak-heating.png");
+  await expect(cooling).toHaveScreenshot("room-vent-leak-cooling.png");
+});

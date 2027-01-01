@@ -113,6 +113,14 @@ beforeEach(() => {
   vi.mocked(api.getHAEntities).mockResolvedValue([]);
   vi.mocked(api.getOverrides).mockResolvedValue([]);
   vi.mocked(api.getSensorHealth).mockResolvedValue({ stale_after_min: 30, rooms: [] });
+  vi.mocked(api.getVentLeaks).mockResolvedValue({
+    room_id: "room-1",
+    window_days: 14,
+    min_events: 5,
+    min_rate: 0.25,
+    deadband_f: 0.5,
+    modes: [],
+  });
   vi.mocked(api.getOutsideTempEntity).mockResolvedValue({
     entity_id: "sensor.outdoor",
     current_value: 80,
@@ -789,6 +797,33 @@ describe("Rooms — page edge cases", () => {
     fireEvent.click(screen.getByRole("button", { name: /Settings/i }));
     const toggle = await screen.findByLabelText(/pre-cool \/ pre-heat/i);
     await waitFor(() => expect(toggle).not.toBeDisabled());
+  });
+});
+
+describe("Rooms configure view — leaky-vent warning (#806)", () => {
+  it("shows the room's leak warning above its sensor and vent lists", async () => {
+    vi.mocked(api.getVentLeaks).mockResolvedValue({
+      room_id: "room-1",
+      window_days: 14,
+      min_events: 5,
+      min_rate: 0.25,
+      deadband_f: 2,
+      modes: [
+        {
+          mode: "heating",
+          closed_cycles: 18,
+          leak_cycles: 7,
+          max_past_target_f: 4.5,
+          warning: true,
+        },
+      ],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Configure sensors/i }));
+    const page = await screen.findByTestId("room-configure");
+    const card = await within(page).findByTestId("vent-leak-heating");
+    expect(api.getVentLeaks).toHaveBeenCalledWith("room-1");
+    expect(card).toHaveTextContent(/Leaky vent \(heating\): in 7 of the 18 heating cycles/);
   });
 });
 
