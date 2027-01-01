@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.45.0
+
+### Added
+
+- Fan purge after cycles and idle air circulation ([#779](https://github.com/dhruvb14/Plenum/issues/779), [#780](https://github.com/dhruvb14/Plenum/pull/780))
+- fix(restore): close and clear the old WAL before swapping in a backup ([#781](https://github.com/dhruvb14/Plenum/issues/781), [#783](https://github.com/dhruvb14/Plenum/pull/783))
+- fix(restore): retire engines so a restore can't strand a cycle or fan run ([#785](https://github.com/dhruvb14/Plenum/issues/785), [#797](https://github.com/dhruvb14/Plenum/pull/797))
+- chore(deps): consolidate 9 Dependabot updates ([#798](https://github.com/dhruvb14/Plenum/pull/798))
+- Thermostats page: collapsible sections with summaries (#786) ([#786](https://github.com/dhruvb14/Plenum/issues/786), [#799](https://github.com/dhruvb14/Plenum/pull/799))
+- CI: regenerate goldens first, verify only when they changed ([#800](https://github.com/dhruvb14/Plenum/issues/800), [#801](https://github.com/dhruvb14/Plenum/pull/801))
+- Keep non-temperature sensors out of room temperatures ([#782](https://github.com/dhruvb14/Plenum/issues/782), [#802](https://github.com/dhruvb14/Plenum/pull/802))
+- Add status badges and an Add to Home Assistant button to the README ([#803](https://github.com/dhruvb14/Plenum/issues/803), [#804](https://github.com/dhruvb14/Plenum/pull/804))
+- Run the fan in place of cooling when the outdoor lockout blocks the AC ([#805](https://github.com/dhruvb14/Plenum/issues/805), [#807](https://github.com/dhruvb14/Plenum/pull/807))
+- chore(deps): consolidate 7 Dependabot updates ([#816](https://github.com/dhruvb14/Plenum/pull/816))
+- Serve the web UI and MCP ports over HTTPS with Home Assistant's certificate ([#817](https://github.com/dhruvb14/Plenum/issues/817), [#818](https://github.com/dhruvb14/Plenum/pull/818))
+- Add a nightly test of Plenum (Beta) in a real Home Assistant OS VM ([#820](https://github.com/dhruvb14/Plenum/issues/820), [#822](https://github.com/dhruvb14/Plenum/pull/822))
+- Hold backend and frontend test coverage at 100% with zero tolerance ([#821](https://github.com/dhruvb14/Plenum/issues/821), [#823](https://github.com/dhruvb14/Plenum/pull/823))
+- chore(deps): bump the npm_and_yarn group across 1 directory with 2 updates ([#824](https://github.com/dhruvb14/Plenum/pull/824))
+### Contributors
+
+- Dhruv Bhavsar
+- dependabot[bot]
+- github-actions[bot]
+
+---
+
+
 ## 0.44.1
 
 ### Added
