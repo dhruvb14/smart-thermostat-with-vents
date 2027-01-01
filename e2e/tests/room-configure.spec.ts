@@ -34,7 +34,7 @@ test("room configure — sensors & vents page", async ({ page }) => {
 // The leaky-vent warning (#806) needs two weeks of cycle history the E2E stack
 // never builds, so rewrite the room's GET in the browser to report a leaking
 // room (the backend is untouched) and capture just the warning cards. Both
-// cycle types at once, so one golden covers the "rose … above" and the
+// cycle types at once, so the two goldens cover the "rose … above" and the
 // "fell … below" wording.
 test("room configure — leaky-vent warning", async ({ page }) => {
   await page.route("**/api/rooms/*/vent-leaks", async (route) => {
