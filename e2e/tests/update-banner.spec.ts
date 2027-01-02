@@ -24,16 +24,11 @@ const UPDATE = {
   dismissed: false,
 };
 
-async function fakeUpdate(page: Page): Promise<void> {
-  await page.route("**/api/system/update-check**", async (route) => {
-    if (route.request().method() === "POST") {
-      // Dismiss: answer as the backend would, without storing anything.
-      return route.fulfill({
-        json: { ...UPDATE, dismissed: true, dismissed_version: "0.46.0" },
-      });
-    }
-    return route.fulfill({ json: UPDATE });
-  });
+async function fakeUpdate(page: Page, answer: object = UPDATE): Promise<void> {
+  await page.unroute("**/api/system/update-check**");
+  await page.route("**/api/system/update-check**", (route) =>
+    route.fulfill({ json: answer }),
+  );
 }
 
 async function settle(page: Page): Promise<void> {
@@ -71,13 +66,13 @@ test("dismissing the banner hides it", async ({ page }) => {
   await page.goto("/");
   await settle(page);
   const banner = page.getByTestId("update-banner");
-  // Later loads report the dismissal, as the backend would.
-  await page.unroute("**/api/system/update-check**");
-  await page.route("**/api/system/update-check**", (route) =>
-    route.fulfill({
-      json: { ...UPDATE, dismissed: true, dismissed_version: "0.46.0" },
-    }),
-  );
+  // The dismiss POST and every later load report the dismissal, as the
+  // backend would, without storing anything.
+  await fakeUpdate(page, {
+    ...UPDATE,
+    dismissed: true,
+    dismissed_version: "0.46.0",
+  });
   await banner.getByRole("button", { name: "Dismiss" }).click();
   await expect(banner).toHaveCount(0);
 });
