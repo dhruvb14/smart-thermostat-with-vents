@@ -45,6 +45,16 @@ beforeEach(() => {
   });
   vi.mocked(api.getSettings).mockResolvedValue(settings());
   vi.mocked(api.getHttpsStatus).mockReturnValue(new Promise(() => {}));
+  vi.mocked(api.getUpdateCheck).mockResolvedValue({
+    current_version: "0.45.0",
+    channel: "stable",
+    latest_version: "0.45.0",
+    update_available: false,
+    checked_at: "2025-06-04T14:00:00+00:00",
+    status: "ok",
+    dismissed_version: null,
+    dismissed: false,
+  });
   vi.mocked(api.getMqttStatus).mockResolvedValue({
     enabled: false,
     configured: false,
