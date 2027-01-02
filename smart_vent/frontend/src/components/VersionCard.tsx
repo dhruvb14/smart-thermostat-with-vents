@@ -103,9 +103,10 @@ export default function VersionCard() {
       </div>
       <div style={{ marginBottom: ".5rem" }}>{body}</div>
       <div className="form-hint">
-        Plenum asks GitHub for the newest published version only when this page or the app is
-        opened, and keeps the answer for 6 hours. When a newer version is out, a banner appears at
-        the top of every page until you dismiss it; it comes back for the next version.
+        Plenum asks GitHub for the newest published version only when asked: when the app or this
+        page opens, or when you press Check now. It keeps the answer for 6 hours. When a newer
+        version is out, a banner appears at the top of every page until you dismiss it; it comes
+        back for the next version.
       </div>
     </div>
   );
