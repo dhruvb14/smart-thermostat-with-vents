@@ -43,6 +43,8 @@ How it is counted, over the last **14 days** of finished cycles:
 
 The thresholds are fixed for now. Only readings taken while the cycle runs are counted, so a room that keeps drifting after the cycle ends may leak more than the count shows. The same numbers are available from `GET /api/rooms/{room_id}/vent-leaks` and its MCP tool.
 
+The warning points at the hardware. To have Plenum allow for a leak it cannot fix, turn on [adaptive vent control](./adaptive-vents.md): it learns each room's leak and carry-over and closes the vent early by that much (never more than 3°F).
+
 ## What happens on failure
 
 If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room. The event always says why: the error's own text, or, when the error has none, a stand-in such as `timed out with no answer`. Its details carry `error` and `error_type` (for example `TimeoutError`). When Home Assistant takes longer than 10 s to answer a vent command (a cloud vent's API is often the slow part), the reason reads `Home Assistant did not answer within 10 s`.

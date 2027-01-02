@@ -79,6 +79,7 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Rooms & zones](./docs/rooms-and-zones.md)
 - [Cycle engine](./docs/cycle-engine.md) — how a cycle runs, tick by tick
 - [Vent control methods](./docs/vent-control.md) — open/close, set_position, set_tilt_position, toggle
+- [Adaptive vent control](./docs/adaptive-vents.md) — learn how each room heats, cools and drifts, and close vents early so rooms settle on target (off by default)
 - [Fan purge and air circulation](./docs/fan-circulation.md) — run the HVAC fan, through the thermostat or a switch, after a cycle and when the air has sat still
 - [Thermostat settings](./docs/thermostat-settings.md) — overshoot, deadband, safety limits
 - [Safety features](./docs/safety.md) — short-cycle protection, outdoor-temperature cooling lockout
@@ -323,7 +324,7 @@ The **System On/Off** toggle in the top-right of every page controls whether the
 | **Presence temp** | Target °F when activated by motion, no schedule active. Falls back to thermostat default if blank. |
 | **Presence holdover** | How long (hours) to keep the room active after last motion. 0 = disabled. |
 | **Include thermostat sensor** | Average the thermostat's own built-in sensor along with the room sensors |
-| **Temperature offset** | Added to the room's measured avg before comparing to target. Use to compensate for post-closure drift — e.g. if your room targets 70°F but always ends up at 67°F after the vent closes, set +3 so the vent closes at 67°F actual (67+3=70 "at target") and the room drifts to ~70°F |
+| **Temperature offset** | Added to the room's measured avg before comparing to target. A sensor correction only: if the sensor reads 1°F high, set -1. For a room that drifts past target after its vent closes, use [adaptive vent control](./docs/adaptive-vents.md) instead |
 
 ---
 

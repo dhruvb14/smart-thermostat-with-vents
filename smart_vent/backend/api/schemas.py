@@ -502,6 +502,78 @@ class VentLeaksSchema(Schema):
     modes = fields.List(fields.Nested(VentLeakModeSchema))
 
 
+class AdaptiveValueSchema(Schema):
+    """One value adaptive vent control uses (Issue #808). A °F DELTA (or minutes)."""
+
+    value = fields.Float(
+        allow_none=True,
+        metadata={"description": "The value in use, or null when there is none (today's rules)"},
+    )
+    source = fields.Str(metadata={"description": "default | learned"})
+
+
+class AdaptiveOpenRateSchema(Schema):
+    """Open rate (°F/min toward target) by number of OTHER open vents (Issue #808)."""
+
+    # The keys are the vent counts "0", "1" and "2" (2 = two or more).
+    zero = fields.Nested(AdaptiveValueSchema, data_key="0")
+    one = fields.Nested(AdaptiveValueSchema, data_key="1")
+    two = fields.Nested(AdaptiveValueSchema, data_key="2")
+
+
+class AdaptiveCycleTypeSchema(Schema):
+    """What adaptive vent control uses for one cycle type (Issue #808).
+
+    Every temperature is a °F DELTA; amounts and rates are magnitudes toward
+    target except ``idle_drift_f_per_hour``, which is signed (positive = warming).
+    """
+
+    status = fields.Str(metadata={"description": "learning | adaptive"})
+    days_used = fields.Float(metadata={"description": "Days of learnable data so far"})
+    days_needed = fields.Int(metadata={"description": "Days needed before adaptive (7)"})
+    cycles_used = fields.Int(metadata={"description": "Learnable cycles so far"})
+    cycles_needed = fields.Int(metadata={"description": "Cycles needed before adaptive (10)"})
+    delay_min = fields.Nested(AdaptiveValueSchema)
+    open_rate_f_per_min = fields.Nested(AdaptiveOpenRateSchema)
+    carry_over_f = fields.Nested(AdaptiveValueSchema)
+    leak_f_per_min = fields.Nested(AdaptiveValueSchema)
+    idle_drift_f_per_hour = fields.Nested(AdaptiveValueSchema)
+    early_close_now_f = fields.Nested(AdaptiveValueSchema)
+    early_close_cap_f = fields.Float(
+        metadata={"description": "Hard cap on closing early (°F delta), never exceeded"}
+    )
+
+
+class AdaptiveCycleTypesSchema(Schema):
+    heat = fields.Nested(AdaptiveCycleTypeSchema)
+    cool = fields.Nested(AdaptiveCycleTypeSchema)
+
+
+class RoomAdaptiveSchema(Schema):
+    """Adaptive vent control status and thresholds in use for one room (Issue #808)."""
+
+    room_id = fields.Str()
+    thermostat_enabled = fields.Bool(
+        metadata={"description": "The thermostat's adaptive_vent_enabled master switch"}
+    )
+    room_enabled = fields.Bool(metadata={"description": "The room's adaptive_vent_enabled switch"})
+    outside_temp_f = fields.Float(
+        allow_none=True,
+        metadata={"description": "Current outside temperature (°F), or null when unavailable"},
+    )
+    room_temp_f = fields.Float(
+        allow_none=True,
+        metadata={
+            "description": "Current sensor-corrected room temperature (°F, reading + offset), "
+            "or null when unavailable"
+        },
+    )
+    offset_warn_f = fields.Float(
+        metadata={"description": "The Rooms page warns above this |temp_offset| (°F delta)"}
+    )
+    cycle_types = fields.Nested(AdaptiveCycleTypesSchema)
+
+
 class SensorHealthSchema(Schema):
     stale_after_min = fields.Float()
     rooms = fields.List(fields.Nested(StaleRoomSchema))

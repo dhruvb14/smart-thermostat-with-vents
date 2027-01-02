@@ -20,6 +20,7 @@ from typing import Any
 import aiosqlite
 
 from . import eco, tz
+from .adaptive.thermal import CycleType, RoomThermalModel, SamplePhase, ThermalSample
 from .models import (
     CycleLog,
     CycleSetpointHistory,
@@ -155,7 +156,9 @@ CREATE TABLE IF NOT EXISTS rooms (
     eco_heating_outdoor_threshold REAL,
     eco_heating_full_drift_temp REAL,
     eco_heating_max_drift REAL,
-    eco_hysteresis_band REAL
+    eco_hysteresis_band REAL,
+    -- Adaptive vent control (Issue #808). Off by default.
+    adaptive_vent_enabled INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS room_sensors (
@@ -233,6 +236,8 @@ CREATE TABLE IF NOT EXISTS thermostat_configs (
     fan_lockout_cooling_min_drop REAL NOT NULL DEFAULT 0.3,
     fan_lockout_cooling_trial_min INTEGER NOT NULL DEFAULT 20,
     fan_lockout_cooling_backoff_min INTEGER NOT NULL DEFAULT 60,
+    -- Adaptive vent control master switch (Issue #808). Off by default.
+    adaptive_vent_enabled INTEGER NOT NULL DEFAULT 0,
     min_cycle_runtime_min INTEGER NOT NULL DEFAULT 0,
     min_cycle_offtime_min INTEGER NOT NULL DEFAULT 0,
     cooling_lockout_below_f REAL,
@@ -393,6 +398,39 @@ CREATE TABLE IF NOT EXISTS cycle_vent_events (
 CREATE TABLE IF NOT EXISTS vent_leak_resets (
     room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
     reset_at TEXT NOT NULL
+);
+
+-- Adaptive vent control (Issue #808). Background samples of EVERY room on a
+-- thermostat, whether or not it is in a cycle: once a minute while a cycle or
+-- fan run is open on that thermostat and for a while after, otherwise every
+-- few minutes. raw_temp is the sensor average BEFORE temp_offset; temp_offset
+-- is stored beside it so the learner works on the corrected temperature
+-- (raw + offset) and a later offset change does not rewrite history. All
+-- temperatures are °F. outside_temp is NULL when no plausible outside reading
+-- exists. phase: idle | calling | served | fan_only | post.
+CREATE TABLE IF NOT EXISTS room_thermal_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    thermostat_entity_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    raw_temp REAL NOT NULL,
+    temp_offset REAL NOT NULL DEFAULT 0.0,
+    outside_temp REAL,
+    vent_open INTEGER NOT NULL,
+    hvac_mode TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    cycle_id TEXT
+);
+
+-- Adaptive vent control (Issue #808). One learned model per room and cycle
+-- type ('heat' | 'cool'); params_json is a serialised RoomThermalModel
+-- (backend/adaptive/thermal.py), every temperature in it a °F delta.
+CREATE TABLE IF NOT EXISTS room_thermal_models (
+    room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    cycle_type TEXT NOT NULL,
+    params_json TEXT NOT NULL,
+    fitted_at TEXT NOT NULL,
+    PRIMARY KEY (room_id, cycle_type)
 );
 
 CREATE TABLE IF NOT EXISTS system_settings (
@@ -1263,6 +1301,18 @@ MIGRATIONS: tuple[Migration, ...] = (
             "INTEGER NOT NULL DEFAULT 60",
         ),
     ),
+    # Adaptive vent control (Issue #808). Both switches off by default, so an
+    # upgraded install behaves exactly as before. The sample and model tables
+    # need no migration: SCHEMA's CREATE TABLE IF NOT EXISTS makes them.
+    Migration(
+        26,
+        "Add the adaptive vent control switches (Issue #808)",
+        (
+            "ALTER TABLE thermostat_configs ADD COLUMN adaptive_vent_enabled "
+            "INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE rooms ADD COLUMN adaptive_vent_enabled INTEGER NOT NULL DEFAULT 0",
+        ),
+    ),
 )
 
 
@@ -1353,6 +1403,7 @@ def _row_to_room(row) -> Room:
         eco_heating_full_drift_temp=row["eco_heating_full_drift_temp"],
         eco_heating_max_drift=row["eco_heating_max_drift"],
         eco_hysteresis_band=row["eco_hysteresis_band"],
+        adaptive_vent_enabled=bool(row["adaptive_vent_enabled"]),
     )
 
 
@@ -1365,8 +1416,8 @@ async def upsert_room(conn: aiosqlite.Connection, room: Room) -> None:
            ambient_suppression_off_schedule_window_min,
            eco_mode_enabled,eco_cooling_outdoor_threshold,eco_cooling_full_drift_temp,
            eco_cooling_max_drift,eco_heating_outdoor_threshold,eco_heating_full_drift_temp,
-           eco_heating_max_drift,eco_hysteresis_band)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           eco_heating_max_drift,eco_hysteresis_band,adaptive_vent_enabled)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET
              name=excluded.name,
              thermostat_entity_id=excluded.thermostat_entity_id,
@@ -1388,7 +1439,8 @@ async def upsert_room(conn: aiosqlite.Connection, room: Room) -> None:
              eco_heating_outdoor_threshold=excluded.eco_heating_outdoor_threshold,
              eco_heating_full_drift_temp=excluded.eco_heating_full_drift_temp,
              eco_heating_max_drift=excluded.eco_heating_max_drift,
-             eco_hysteresis_band=excluded.eco_hysteresis_band
+             eco_hysteresis_band=excluded.eco_hysteresis_band,
+             adaptive_vent_enabled=excluded.adaptive_vent_enabled
         """,
         (
             room.id,
@@ -1413,6 +1465,7 @@ async def upsert_room(conn: aiosqlite.Connection, room: Room) -> None:
             room.eco_heating_full_drift_temp,
             room.eco_heating_max_drift,
             room.eco_hysteresis_band,
+            int(room.adaptive_vent_enabled),
         ),
     )
     await conn.commit()
@@ -1704,6 +1757,7 @@ def _row_to_tc(row) -> ThermostatConfig:
         else 0.3,
         fan_lockout_cooling_trial_min=_int_col(row, keys, "fan_lockout_cooling_trial_min", 20),
         fan_lockout_cooling_backoff_min=_int_col(row, keys, "fan_lockout_cooling_backoff_min", 60),
+        adaptive_vent_enabled=bool(_int_col(row, keys, "adaptive_vent_enabled", 0)),
         min_cycle_runtime_min=int(row["min_cycle_runtime_min"] or 0)
         if "min_cycle_runtime_min" in keys
         else 0,
@@ -1759,9 +1813,9 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             fan_entity_id,fan_humidity_entity_id,
             fan_lockout_cooling_enabled,fan_lockout_cooling_check_min,
             fan_lockout_cooling_min_drop,fan_lockout_cooling_trial_min,
-            fan_lockout_cooling_backoff_min)
+            fan_lockout_cooling_backoff_min,adaptive_vent_enabled)
            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-                  ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(thermostat_entity_id) DO UPDATE SET
              name=excluded.name,
              default_temp=excluded.default_temp,
@@ -1808,7 +1862,8 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
              fan_lockout_cooling_check_min=excluded.fan_lockout_cooling_check_min,
              fan_lockout_cooling_min_drop=excluded.fan_lockout_cooling_min_drop,
              fan_lockout_cooling_trial_min=excluded.fan_lockout_cooling_trial_min,
-             fan_lockout_cooling_backoff_min=excluded.fan_lockout_cooling_backoff_min
+             fan_lockout_cooling_backoff_min=excluded.fan_lockout_cooling_backoff_min,
+             adaptive_vent_enabled=excluded.adaptive_vent_enabled
         """,
         (
             tc.thermostat_entity_id,
@@ -1858,6 +1913,7 @@ async def upsert_thermostat_config(conn: aiosqlite.Connection, tc: ThermostatCon
             tc.fan_lockout_cooling_min_drop,
             tc.fan_lockout_cooling_trial_min,
             tc.fan_lockout_cooling_backoff_min,
+            int(tc.adaptive_vent_enabled),
         ),
     )
     await conn.commit()
@@ -2788,6 +2844,113 @@ async def insert_cycle_vent_event(
         (cycle_id, timestamp.replace(tzinfo=None).isoformat(), entity_id, room_id, action, reason),
     )
     await conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Adaptive vent control (Issue #808): background samples and learned models
+# ---------------------------------------------------------------------------
+
+
+def _naive_utc(ts: datetime) -> str:
+    """A UTC instant as the naive ISO string the cycle tables use."""
+    return ts.astimezone(UTC).replace(tzinfo=None).isoformat()
+
+
+async def insert_room_thermal_samples(
+    conn: aiosqlite.Connection, samples: list[ThermalSample]
+) -> None:
+    """Store background samples in one transaction (Issue #808)."""
+    await conn.executemany(
+        """INSERT INTO room_thermal_samples(room_id,thermostat_entity_id,ts,raw_temp,
+           temp_offset,outside_temp,vent_open,hvac_mode,phase,cycle_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+        [
+            (
+                s.room_id,
+                s.thermostat_entity_id,
+                _naive_utc(s.ts),
+                s.raw_temp,
+                s.temp_offset,
+                s.outside_temp,
+                int(s.vent_open),
+                s.hvac_mode,
+                str(s.phase),
+                s.cycle_id,
+            )
+            for s in samples
+        ],
+    )
+    await conn.commit()
+
+
+async def get_room_thermal_samples(
+    conn: aiosqlite.Connection,
+    room_id: str,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[ThermalSample]:
+    """A room's background samples, oldest first, optionally within [since, until)."""
+    sql = "SELECT * FROM room_thermal_samples WHERE room_id=?"
+    params: list[Any] = [room_id]
+    if since is not None:
+        sql += " AND ts>=?"
+        params.append(_naive_utc(since))
+    if until is not None:
+        sql += " AND ts<?"
+        params.append(_naive_utc(until))
+    sql += " ORDER BY ts ASC, id ASC"
+    async with conn.execute(sql, params) as cur:
+        rows = await cur.fetchall()
+    return [
+        ThermalSample(
+            room_id=r["room_id"],
+            thermostat_entity_id=r["thermostat_entity_id"],
+            ts=_dt_required(r["ts"]),
+            raw_temp=r["raw_temp"],
+            temp_offset=r["temp_offset"],
+            outside_temp=r["outside_temp"],
+            vent_open=bool(r["vent_open"]),
+            hvac_mode=r["hvac_mode"],
+            phase=SamplePhase(r["phase"]),
+            cycle_id=r["cycle_id"],
+        )
+        for r in rows
+    ]
+
+
+async def purge_room_thermal_samples(conn: aiosqlite.Connection, older_than_days: int) -> int:
+    """Delete background samples older than *older_than_days*; returns the count."""
+    cutoff = _naive_utc(datetime.now(UTC) - timedelta(days=older_than_days))
+    cur = await conn.execute("DELETE FROM room_thermal_samples WHERE ts<?", (cutoff,))
+    await conn.commit()
+    return cur.rowcount
+
+
+async def upsert_room_thermal_model(conn: aiosqlite.Connection, model: RoomThermalModel) -> None:
+    """Store (or replace) one room's learned model for one cycle type."""
+    fitted_at = model.fitted_at or datetime.now(UTC)
+    await conn.execute(
+        """INSERT INTO room_thermal_models(room_id,cycle_type,params_json,fitted_at)
+           VALUES(?,?,?,?)
+           ON CONFLICT(room_id,cycle_type) DO UPDATE SET
+             params_json=excluded.params_json, fitted_at=excluded.fitted_at""",
+        (model.room_id, str(model.cycle_type), model.to_json(), _naive_utc(fitted_at)),
+    )
+    await conn.commit()
+
+
+async def get_room_thermal_models(
+    conn: aiosqlite.Connection, room_id: str
+) -> dict[CycleType, RoomThermalModel]:
+    """Every cycle type learned for a room. A missing type is still learning."""
+    async with conn.execute("SELECT * FROM room_thermal_models WHERE room_id=?", (room_id,)) as cur:
+        rows = await cur.fetchall()
+    return {
+        CycleType(r["cycle_type"]): RoomThermalModel.from_json(
+            r["room_id"], CycleType(r["cycle_type"]), r["params_json"], _dt(r["fitted_at"])
+        )
+        for r in rows
+    }
 
 
 async def get_vent_leak_reset(conn: aiosqlite.Connection, room_id: str) -> datetime | None:

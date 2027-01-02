@@ -33,7 +33,7 @@ export const HOUSE_SECTION_ID = "house";
 export const HOUSE_DOM_ID = "thermostats-house";
 
 export type CardSectionId =
-  "limits" | "protection" | "airflow" | "eco" | "vacation" | "fan" | "advanced";
+  "limits" | "protection" | "airflow" | "eco" | "vacation" | "fan" | "adaptive" | "advanced";
 
 export function sectionTitle(id: string): string {
   return SECTIONS.find((s) => s.id === id)?.title ?? id;
@@ -73,6 +73,7 @@ const FIELD_SECTIONS: Partial<Record<keyof ThermostatConfig, CardSectionId>> = {
   welcome_home_enabled: "vacation",
   welcome_home_lead_min: "vacation",
   welcome_home_hours: "vacation",
+  adaptive_vent_enabled: "adaptive",
   cycle_timeout_hours: "advanced",
   max_vent_closed_min: "advanced",
   unavailable_abort_after_min: "advanced",
@@ -214,6 +215,10 @@ export function sectionStatuses(
     eco,
     vacation: { summary: vacation.join(" · "), warning: null },
     fan: { summary: fan.join(" · "), warning: null },
+    adaptive: {
+      summary: form.adaptive_vent_enabled ? "On · turn it on for each room too" : "Off",
+      warning: null,
+    },
     advanced: { summary: advanced.join(" · "), warning: null },
   };
 }

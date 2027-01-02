@@ -126,6 +126,7 @@ Schedule and manual-override targets are explicit user intent and are
 
 ## See also
 
+- [Adaptive vent control](./adaptive-vents.md): once a room has learned a cycle type and its adaptive switch is on, adaptive vent control decides whether the room sits out a cycle for that type, and pre-cool / pre-heat no longer applies to it.
 - [Presence & motion](./presence.md) — how presence activates a room (and how
   this feature can intentionally skip it)
 - [Rooms & zones](./rooms-and-zones.md) — the full set of per-room settings

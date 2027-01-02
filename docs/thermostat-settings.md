@@ -15,6 +15,7 @@ Every thermostat card starts collapsed to one row: its name, entity id, a summar
 | **Eco Mode** | The Eco toggle, the cooling and heating drift and threshold fields (one row each), the hysteresis band, and the worked examples (behind **Worked examples**). See [Eco Mode](./eco-mode.md). |
 | **Vacation hold** | Vacation HVAC mode, per-room safety cycles, the auto-mode test, and [welcome home](#welcome-home). |
 | **Fan** | Fan run after cycles and idle circulation. See [Fan](#fan). |
+| **Adaptive vent control** | The thermostat's switch for [adaptive vent control](./adaptive-vents.md). Each room also has its own switch on the Rooms page. |
 | **Advanced** | Cycle timeout, max vent closed, abort when thermostat unavailable, drift correction interval. |
 
 - **Warnings stay visible.** A section with a problem shows an orange chip on its header even when collapsed, for example *Airflow floor not set* or *Needs an outside sensor* (Eco on, or a cooling lockout, with no outside sensor configured). A collapsed card shows its first warning on its summary row, and an *Edited* chip if it has unsaved changes.

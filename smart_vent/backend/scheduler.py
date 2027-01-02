@@ -23,6 +23,8 @@ import aiosqlite
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from . import db, tz
+from .adaptive import learner
+from .adaptive.recorder import RECORD_JOB_INTERVAL_S, ThermalRecorder
 from .engine import room_manager
 from .engine.cycle_engine import CycleEngine
 from .engine.vent_controller import VentController
@@ -149,6 +151,8 @@ class Scheduler:
         # only holds weak references, so without this a task can be
         # garbage-collected mid-await and silently never finish (Issue #304).
         self._bg_tasks: set[asyncio.Task] = set()
+        # Background samples of every room for adaptive vent control (#808).
+        self._thermal_recorder = ThermalRecorder(ha)
 
     def _spawn_bg(self, coro: Coroutine) -> asyncio.Task:
         """Create a background task and keep a strong reference until it
@@ -268,6 +272,29 @@ class Scheduler:
             hour=0,
             minute=10,
             id="monthly_metrics_rollup",
+            max_instances=1,
+            coalesce=True,
+        )
+        # Adaptive vent control (#808): sample every room once a minute; the
+        # recorder decides per thermostat whether a sample is due.
+        self._apscheduler.add_job(
+            self._record_thermal_samples,
+            "interval",
+            seconds=RECORD_JOB_INTERVAL_S,
+            id="thermal_recorder",
+            max_instances=1,
+            coalesce=True,
+        )
+        # Adaptive vent control (#808): refit every room's learned model nightly
+        # at 03:30 house time, and once two minutes after startup.
+        self._apscheduler.add_job(
+            learner.run_refit,
+            "cron",
+            hour=3,
+            minute=30,
+            args=[lambda: self._db_conn],
+            next_run_time=datetime.now(UTC) + timedelta(minutes=2),
+            id="adaptive_refit",
             max_instances=1,
             coalesce=True,
         )
@@ -1292,15 +1319,20 @@ class Scheduler:
         cy_count = await db.purge_cycle_logs(self._db_conn, metrics_days) if metrics_days else 0
         # Fan runs (Issue #779) follow the cycle history they extend; an open
         # run is never purged.
+        sample_count = 0
         if metrics_days:
             await db.purge_fan_runs(self._db_conn, metrics_days)
-        if ev_count or cy_count:
+            # Adaptive vent control samples (#808) keep the same window. They
+            # are not children of cycle_logs, so the cascade cannot reach them.
+            sample_count = await db.purge_room_thermal_samples(self._db_conn, metrics_days)
+        if ev_count or cy_count or sample_count:
             log.info(
-                "Log purge complete — removed %d event rows (>%dd), %d cycle rows "
-                "(metrics_retention_days=%d, 0 = keep forever)",
+                "Log purge complete — removed %d event rows (>%dd), %d cycle rows, "
+                "%d thermal sample rows (metrics_retention_days=%d, 0 = keep forever)",
                 ev_count,
                 event_days,
                 cy_count,
+                sample_count,
                 metrics_days,
             )
 
@@ -1339,6 +1371,17 @@ class Scheduler:
                 )
             except Exception:
                 log.exception("Failed to auto-disable expired schedule %s", s.id)
+
+    async def _record_thermal_samples(self) -> None:
+        """Write adaptive vent control samples (#808). Never commands anything.
+
+        Holds the reload lock like the tick, so it never reads a connection
+        that a restore is tearing down.
+        """
+        if self._vent_ctrl is None:
+            return  # not started yet
+        async with self._reload_lock:
+            await self._thermal_recorder.record(self._db_conn, self._engines, self._vent_ctrl)
 
     # ------------------------------------------------------------------
     # Tick

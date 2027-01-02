@@ -206,6 +206,7 @@ tick arithmetic.
 | `eco_heating_full_drift_temp` | 0.0 | °F absolute (outdoor) | −40–130 °F post-conversion | production (#404) |
 | `eco_heating_max_drift` | 4.0 | °F **delta** | 0–20 °F post-conversion | production (#404) |
 | `eco_hysteresis_band` | 2.0 | °F **delta** | 0–10 °F post-conversion | production (#404) |
+| `adaptive_vent_enabled` | `False` | bool | real bool only (`ADAPTIVE_VENT_NOT_BOOL`, 400 otherwise) | #808; migration 26; master switch for adaptive vent control: a room is adaptive only when this **and** `Room.adaptive_vent_enabled` are on. Thermostats → **Adaptive vent control** section (`thermostatSections.json` id `adaptive`); MQTT-excluded. See "Adaptive vent control" below |
 | `eco_suspend_until` | `None` | ISO-8601 UTC string, nullable | — | production (#500); **read-only** on `POST`/`PUT /api/thermostats/…` — lives in its own `eco_suspensions` table, not a `thermostat_configs` column, so a stale form save can never clobber it. Written only via `POST`/`DELETE /api/thermostats/{entity_id}/eco-suspend` |
 
 None of the `fan_*` fields is a temperature, so `TEMPERATURE_FIELDS` is untouched
@@ -224,7 +225,8 @@ sentinel (Layer 3); `eco_mode_enabled` itself was left off.
 | `include_thermostat_sensor` | `False` | bool | — | Count the thermostat's own temp in the room average |
 | `system_wide_temp` | `None` | °F absolute, nullable | 40–90 °F post-conversion | The room-level **presence target**; falls back to thermostat `default_temp` (docs/presence.md) |
 | `presence_holdover_hours` | 2.0 | hours | 0–8760; **0 disables presence activation for the room** | |
-| `temp_offset` | 0.0 | °F **delta** | −20 to +20 °F post-conversion | Post-vent-close drift compensation (#86) |
+| `temp_offset` | 0.0 | °F **delta** | −20 to +20 °F post-conversion | **Sensor correction only** (a sensor reading 1 °F high gets −1). The old "post-vent-close drift compensation" advice (#86) is retired by #808: adaptive vent control learns that drift, and an offset used for it is counted twice. The Rooms page warns above `OFFSET_WARN_F` (2 °F) |
+| `adaptive_vent_enabled` | `False` | bool | real bool only (400 otherwise) | #808; migration 26; the room's switch, disabled in the UI until the thermostat's is on. Rooms page modal, with the read-only **Thresholds in use** table (`GET /api/rooms/{room_id}/adaptive`); MQTT-excluded |
 | `deadband_override` | `None` (inherit thermostat deadband) | °F **delta**, nullable | 0–10 °F post-conversion; null clears (#277) | Affects only this room's start/join-cycle vote |
 | `ambient_suppression_enabled` | `False` | bool | — | Pre-cool/pre-heat (#248), `docs/precool-presence.md`; inert without outside sensor |
 | `ambient_suppression_mode` | `"any_presence"` | enum | `any_presence` \| `off_schedule_only` | |
@@ -249,6 +251,41 @@ Sub-entities: sensors (`sensor.*`), vents (`cover.*` with per-vent
 presence sensors (`binary_sensor.*`). A room may have **zero vents** —
 monitor-only rooms are supported by design (`docs/rooms-and-zones.md`: "Zero
 or more vents").
+
+### Adaptive vent control (#808)
+
+Two switches, both default off (Layer 4 and Layer 5 rows above). Neither is a
+temperature, so `TEMPERATURE_FIELDS` is untouched; the learned values are
+**read-only** (no write boundary) and are all °F **deltas** (amounts and rates),
+shown with `toDisplayDelta` / `from_f_delta`. User doc: `docs/adaptive-vents.md`.
+
+Tables (DDL in `db.py` `SCHEMA`; helpers `insert_room_thermal_samples`,
+`get_room_thermal_samples`, `purge_room_thermal_samples`,
+`upsert_room_thermal_model`, `get_room_thermal_models`):
+
+| Table | Grain | Written by | Retention |
+|---|---|---|---|
+| `room_thermal_samples` | one background sample of one room: `raw_temp` (°F, before offset), `temp_offset` (at sample time), `outside_temp` (NULL when implausible), `vent_open`, `hvac_mode`, `phase`, `cycle_id` | `adaptive/recorder.py` (`thermal_recorder` job, every 60 s; a sample every run while a cycle or fan run is open and 20 min after, else every 5 min), regardless of the switches | `metrics_retention_days`, its own `DELETE` in `Scheduler._purge_old_logs` (not a `cycle_logs` child, so no cascade) |
+| `room_thermal_models` | one learned `RoomThermalModel` per `(room_id, cycle_type)`, `cycle_type` ∈ `heat`/`cool`; `params_json` (°F deltas) + `fitted_at` | `adaptive/learner.py` `run_refit` (`adaptive_refit` job, 03:30 house time + once 2 min after startup) | overwritten on each refit; cascades with the room |
+
+`phase` values (`adaptive/thermal.py` `SamplePhase`): `idle`, `calling`,
+`served`, `fan_only`, `post`, `out`.
+
+Fixed numbers (`backend/adaptive/constants.py`, not configurable; every
+temperature a °F delta):
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `EARLY_CLOSE_CAP_F` | 3.0 | Hard cap on closing before target; UI shows "3°F (1.7°C)" (frontend copy in `frontend/src/adaptive.ts`) |
+| `END_CHECK_SHORT_F` | 0.5 | Reopen an early-closed room expected to finish short by more than this |
+| `LEARN_MIN_DAYS` / `LEARN_MIN_CYCLES` | 7 / 10 | Learning period per room per cycle type, both required |
+| `LIVE_RATE_MIN_MINUTES` / `LIVE_RATE_CLAMP` | 4.0 / (0.5, 2.0) | Live open-rate correction: after 4 min, observed rate clamped to 0.5–2× learned |
+| `BRING_BACK_MIN_FRACTION` | 0.5 | A left-out room moving slower than this fraction of prediction is brought back (once per cycle) |
+| `DENSE_SAMPLE_INTERVAL_MIN` / `DENSE_SAMPLE_TAIL_MIN` / `SPARSE_SAMPLE_INTERVAL_MIN` | 1 / 20 / 5 | Recorder cadence |
+| `CARRY_OVER_WINDOW_MIN` | 7.0 | Carry-over window after a close; leak is measured after it |
+| `FIT_MIN_POINTS` / `FIT_MIN_R2` / `FIT_MIN_SPREAD_F` | 5 / 0.2 / 5°F | Below any of them (points, R², spread of outside gaps), a fit falls back to the median |
+| `OTHER_VENT_BUCKETS` | (0, 1, 2) | Open rate per 0 / 1 / 2+ other open vents |
+| `OFFSET_WARN_F` | 2.0 | Rooms page warns when abs(`temp_offset`) exceeds this (frontend mirror in `adaptive.ts`) |
 
 ## Layer 6 — Schedules and overrides
 
@@ -382,4 +419,5 @@ Re-verification one-liners (run from repo root):
 Volatile line numbers cited (routes.py:425, scheduler.py:302-341, cycle_engine.py:56,
 db.py:3205) will drift; the greps above re-locate them.
 
+- Adaptive vent control (#808, added 2027-01-02 against the #808 integration branch): `grep -n "adaptive_vent_enabled" smart_vent/backend/models.py smart_vent/backend/api/routes.py smart_vent/backend/mqtt/registry.py` ; `cat smart_vent/backend/adaptive/constants.py` ; `grep -n -A 14 "CREATE TABLE IF NOT EXISTS room_thermal" smart_vent/backend/db.py` ; jobs `grep -n "thermal_recorder\|adaptive_refit" smart_vent/backend/scheduler.py`
 - Fan purge / air circulation fields (#779, added 2026-12-23 against v0.44.1): `grep -n "fan_" smart_vent/backend/models.py` ; bounds `grep -n "_FAN_INT_BOUNDS\|_fan_quiet_hours_error\|FAN_ON_MODE_MAX_LEN" smart_vent/backend/api/routes.py smart_vent/backend/models.py`

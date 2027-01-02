@@ -49,6 +49,7 @@ describe("the section manifest", () => {
       "eco",
       "vacation",
       "fan",
+      "adaptive",
       "advanced",
     ]);
   });
@@ -70,6 +71,7 @@ describe("sectionOfField", () => {
     expect(sectionOfField("welcome_home_hours")).toBe("vacation");
     expect(sectionOfField("fan_circulation_quiet_end")).toBe("fan");
     expect(sectionOfField("reconciliation_interval_min")).toBe("advanced");
+    expect(sectionOfField("adaptive_vent_enabled")).toBe("adaptive");
     // Above the sections: an edit there makes the card dirty but no section.
     expect(sectionOfField("name")).toBeNull();
   });
@@ -101,6 +103,11 @@ describe("sectionStatuses", () => {
       "Single setpoint · per-room safety cycles · welcome home 60 min early"
     );
     expect(s.fan.summary).toBe("Off");
+    expect(s.adaptive).toEqual({ summary: "Off", warning: null });
+    expect(sectionStatuses({ ...base, adaptive_vent_enabled: true }, "°F", true).adaptive).toEqual({
+      summary: "On · turn it on for each room too",
+      warning: null,
+    });
     expect(s.advanced.summary).toBe(
       "Cycle timeout 3 h · vents never forced open · abort after 5 min unavailable · drift correction off"
     );

@@ -83,6 +83,12 @@ class Room:
     eco_heating_full_drift_temp: float | None = None  # °F absolute (outdoor)
     eco_heating_max_drift: float | None = None  # °F delta
     eco_hysteresis_band: float | None = None  # °F delta
+    # Adaptive vent control (Issue #808): this room uses its learned heating
+    # and cooling behaviour to close its vent early and to decide whether it
+    # sits out another room's cycle. Off by default, and it does nothing
+    # unless the thermostat's own ``adaptive_vent_enabled`` is also on.
+    # Learning runs whatever this is set to.
+    adaptive_vent_enabled: bool = False
 
     @classmethod
     def create(cls, name: str, thermostat_entity_id: str, **kwargs) -> Room:
@@ -309,6 +315,11 @@ class ThermostatConfig:
     fan_lockout_cooling_min_drop: float = 0.3
     fan_lockout_cooling_trial_min: int = 20
     fan_lockout_cooling_backoff_min: int = 60
+    # Adaptive vent control (Issue #808): the thermostat-wide master switch.
+    # Off by default. A room adapts only when this AND the room's own
+    # ``adaptive_vent_enabled`` are on, and only for a cycle type it has
+    # finished learning.
+    adaptive_vent_enabled: bool = False
     # Short-cycle protection (Issue #208). Rapid stop/start of a compressor is a
     # primary equipment-failure mode.
     # min_cycle_runtime_min: once a cycle starts, defer its normal completion

@@ -77,6 +77,8 @@ Jargon used below (one-line definitions; theory in `hvac-zoning-reference`):
 | `presence_suppression` | one active "clear presence" suppression per room (#439) — while a row exists, presence demand is ignored until every presence sensor for the room reads off | PK `room_id`, `cleared_at` |
 | `eco_suspensions` | one active Eco Suspend per thermostat (#500/#501) — Eco Mode disabled until `resume_at` | PK `thermostat_entity_id`, `resume_at` |
 | `fan_runs` | one fan purge or circulation run (#779); `ended_at` NULL = still running (at most one open row per thermostat) | `id`, `thermostat_entity_id`, `kind` (`purge`/`circulation`), `cycle_id` + `direction` (purge only), `started_at`, `planned_end_at`, `ended_at`, `end_reason`, `fan_mode_before`, `fan_mode_on`, `held_vents` (JSON list of vent entity ids held closed), `fan_entity_id` (the fan switch the run turned on, NULL when it set the thermostat's fan mode; migration 24 — then `fan_mode_on` is `on` and `fan_mode_before` the switch's state). Closed rows pruned with `metrics_retention_days` |
+| `room_thermal_samples` | one background sample of one room (#808 adaptive vent control), every room on every thermostat: each minute while a cycle or fan run is open and 20 min after, else every 5 min | `room_id`, `thermostat_entity_id`, `ts`, `raw_temp` (°F **before** `temp_offset`), `temp_offset` (at sample time; corrected = raw + offset), `outside_temp` (NULL = no plausible reading), `vent_open`, `hvac_mode`, `phase` (`idle`/`calling`/`served`/`fan_only`/`post`/`out`), `cycle_id`. Pruned with `metrics_retention_days` by its own DELETE (no cascade from `cycle_logs`) |
+| `room_thermal_models` | one learned model per room and cycle type (#808) | PK `(room_id, cycle_type)` (`heat`/`cool`), `params_json` (serialised `RoomThermalModel`: `delay_min`, `open_rate` per 0/1/2+ other open vents, `carry_over`, `leak`, `idle_drift` — each `{median, slope, intercept, points}`, all °F deltas — plus `cycles_used`, `days_used`, `ready`), `fitted_at`. Rewritten by the nightly refit |
 | `mcp_tokens` | one issued MCP bearer token (#373 auth) | `id`, `label`, `token_hash`, `scope`, `created_at`, `last_used_at` |
 | `daily_thermostat_metrics` / `monthly_thermostat_metrics` | per-thermostat rollups (#85) | `date`/`month`, `heating_seconds`, `cooling_seconds`, `cycle_count`, `completed/timeout/aborted_count`, `avg_cycle_duration_seconds` |
 | `system_settings` | key/value flags | see `plenum-config-and-flags` Layer 3 for the key catalog |
@@ -177,6 +179,28 @@ ORDER BY started_at DESC;
 A restore the thermostat refused is retried every tick and logged as a
 `fan` error (the first failure, then every 60th retry); find them with
 `SELECT timestamp, level, message, details FROM event_log WHERE category = 'fan' ORDER BY id DESC LIMIT 50;`.
+
+Adaptive vent control (#808) — what each room has learned, and its last hour
+of background samples (corrected temperature = raw + offset):
+```sql
+SELECT r.name, m.cycle_type, m.fitted_at,
+       json_extract(m.params_json, '$.ready')       AS ready,
+       json_extract(m.params_json, '$.days_used')   AS days,
+       json_extract(m.params_json, '$.cycles_used') AS cycles,
+       json_extract(m.params_json, '$.carry_over.median') AS carry_over_f,
+       json_extract(m.params_json, '$.leak.median')       AS leak_f_per_min
+FROM room_thermal_models m JOIN rooms r ON r.id = m.room_id
+ORDER BY r.name, m.cycle_type;
+
+SELECT ts, phase, vent_open, ROUND(raw_temp + temp_offset, 2) AS corrected_f, outside_temp
+FROM room_thermal_samples WHERE room_id = '<ROOM_ID>'
+  AND ts >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 hour')
+ORDER BY ts;
+```
+The medians are what the engine uses when there is no outside reading; with
+one, a fit's `intercept + slope × (outside − room)` is used when present.
+`GET /api/rooms/{room_id}/adaptive` returns the values evaluated at the
+current outside gap.
 
 Daily rollups (empty until the 00:05-local APScheduler job or a manual
 `POST /api/metrics/rollup/daily` has run):
@@ -422,7 +446,7 @@ The four failure signatures worth scanning for, and where they live in the data:
 | **Short cycling** | completed cycles with duration < ~10 min | `min_cycle_runtime_min` (#208); also check deadband too tight |
 | **Rapid restarts** | gap between `ended_at` and next `started_at` < ~10 min on the same thermostat | `min_cycle_offtime_min` (#208), `overshoot_delta` too small |
 | **Mode oscillation** | heating→cooling (or reverse) within <60 min | rooms with conflicting targets on one thermostat; deadbands; see the opposite-cycle tiers in `hvac-zoning-reference` |
-| **Chronic overshoot / drift** | per-room avg of `temp_at_end` vs `target_temp` (sign-normalized by mode); `reached_at` NULL rate | overshoot → deadband/`temp_offset` (#86); never-reaches → airflow, vent mapping, sensor placement |
+| **Chronic overshoot / drift** | per-room avg of `temp_at_end` vs `target_temp` (sign-normalized by mode); `reached_at` NULL rate | overshoot → deadband, or adaptive vent control (#808) for a room that keeps drifting after its vent closes (`temp_offset` is a sensor correction only); never-reaches → airflow, vent mapping, sensor placement |
 
 `scripts/hvac_quality.py` runs all four at once and exits 1 if any red flag
 fires (cron-able). `scripts/overshoot_stats.py` reproduces the Metrics-page
