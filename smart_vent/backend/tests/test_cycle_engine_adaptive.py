@@ -288,6 +288,11 @@ class TestCallingEstimate:
             2.0,
             None,
         )
+        # Exactly the floor (0.02°F/min) counts: 2 / 0.02 = 100 minutes.
+        assert _calling_estimate(m, **kwargs, observed=0.02, span_min=4.0, minutes_open=4.0) == (
+            2.0,
+            0.02,
+        )
         # A real observed rate still counts, with no delay added.
         assert _calling_estimate(m, **kwargs, observed=0.1, span_min=4.0, minutes_open=4.0) == (
             2.0,
