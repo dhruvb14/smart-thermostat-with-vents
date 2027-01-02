@@ -27,6 +27,12 @@ LEARN_MIN_CYCLES = 10
 # open this long, then the observed rate clamped to this multiple of the model.
 LIVE_RATE_MIN_MINUTES = 4.0
 LIVE_RATE_CLAMP = (0.5, 2.0)
+# A room with no usable learned open rate (no data, or a learned rate of 0 or
+# less, Issue #836) has nothing to clamp its observed rate against, so an
+# observed rate below this floor (°F/min) counts as unknown rather than as a
+# room that needs hours. 0.02°F/min is 0.2°F over the 10-minute live window,
+# two sensor steps; the slowest real open rate measured upstairs was ~0.04.
+LIVE_RATE_UNLEARNED_FLOOR = 0.02
 
 # A room left out of a cycle is brought back (once per cycle) when, past its
 # delay, it moves toward target at less than this fraction of the predicted

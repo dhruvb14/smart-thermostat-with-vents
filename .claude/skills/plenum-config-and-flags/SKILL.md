@@ -280,6 +280,7 @@ temperature a °F delta):
 | `END_CHECK_SHORT_F` | 0.5 | Reopen an early-closed room expected to finish short by more than this |
 | `LEARN_MIN_DAYS` / `LEARN_MIN_CYCLES` | 7 / 10 | Learning period per room per cycle type, both required |
 | `LIVE_RATE_MIN_MINUTES` / `LIVE_RATE_CLAMP` | 4.0 / (0.5, 2.0) | Live open-rate correction: after 4 min, observed rate clamped to 0.5–2× learned |
+| `LIVE_RATE_UNLEARNED_FLOOR` | 0.02 °F/min | With no positive learned open rate (empty bucket or learned ≤ 0, #836), an observed rate below this is unknown (None), not a room needing hours |
 | `BRING_BACK_MIN_FRACTION` | 0.5 | A left-out room moving slower than this fraction of prediction is brought back (once per cycle) |
 | `DENSE_SAMPLE_INTERVAL_MIN` / `DENSE_SAMPLE_TAIL_MIN` / `SPARSE_SAMPLE_INTERVAL_MIN` | 1 / 20 / 5 | Recorder cadence |
 | `CARRY_OVER_WINDOW_MIN` | 7.0 | Carry-over window after a close; leak is measured after it |

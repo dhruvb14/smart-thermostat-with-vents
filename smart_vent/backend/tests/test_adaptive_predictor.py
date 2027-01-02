@@ -56,6 +56,7 @@ def test_constants_the_tables_assume() -> None:
     assert constants.END_CHECK_SHORT_F == 0.5
     assert constants.LIVE_RATE_MIN_MINUTES == 4.0
     assert constants.LIVE_RATE_CLAMP == (0.5, 2.0)
+    assert constants.LIVE_RATE_UNLEARNED_FLOOR == 0.02
     assert constants.BRING_BACK_MIN_FRACTION == 0.5
     assert constants.CARRY_OVER_WINDOW_MIN == 7.0
 
@@ -108,17 +109,27 @@ class TestLiveRate:
     @pytest.mark.parametrize(
         ("model_rate", "observed", "minutes_open", "expected"),
         [
-            (0.0, None, 10.0, 0.0),
-            (0.0, 0.2, 1.0, 0.2),  # no model to clamp against, even before 4 min
-            (0.0, -0.2, 10.0, 0.0),  # floored at 0
-            (-0.1, 0.3, 10.0, 0.3),  # negative learned rate treated as none
-            (-0.1, None, 0.0, 0.0),
+            # Issue #836: no positive learned rate means "not learned yet",
+            # never a rate of 0 and never an unclamped near-zero observation.
+            (0.0, None, 10.0, None),  # nothing observed: unknown
+            (0.0, 0.2, 3.9, None),  # observed, but open under 4 min: unknown
+            (0.0, 0.2, 4.0, 0.2),  # 4 min of samples: the observed rate as is
+            (0.0, 0.019, 10.0, None),  # below the floor: unknown, not "hours"
+            (0.0, 0.02, 10.0, 0.02),  # exactly the floor counts
+            (0.0, -0.2, 10.0, None),  # moving away: unknown
+            (-0.1, 0.3, 10.0, 0.3),  # a negative learned rate is the same
+            (-0.1, None, 0.0, None),
         ],
     )
-    def test_non_positive_model_rate(
-        self, model_rate: float, observed: float | None, minutes_open: float, expected: float
+    def test_non_positive_model_rate_is_not_learned_yet(
+        self,
+        model_rate: float,
+        observed: float | None,
+        minutes_open: float,
+        expected: float | None,
     ) -> None:
-        model = _model(open_rate=model_rate)
+        # Backed by real points, as on the upstairs room that showed a learned 0.
+        model = _model(open_rate=Fitted(median=model_rate, points=3))
         got = predictor.live_rate(
             model,
             other_open_vents=0,
@@ -127,6 +138,25 @@ class TestLiveRate:
             minutes_open=minutes_open,
         )
         assert got == expected
+
+    def test_no_model_is_not_learned_yet(self) -> None:
+        kwargs: dict[str, Any] = {"other_open_vents": 0, "outside_gap": None}
+        assert predictor.live_rate(None, **kwargs, observed_rate=None, minutes_open=10.0) is None
+        assert predictor.live_rate(None, **kwargs, observed_rate=0.25, minutes_open=4.0) == 0.25
+
+    def test_a_fit_that_goes_non_positive_at_this_gap_is_not_learned_yet(self) -> None:
+        # Median 0.1, but the outside-gap line reaches 0 at gap -10: judged on
+        # the rate at the gap now, not on the median.
+        rate = Fitted(median=0.1, slope=0.01, intercept=0.1, points=20)
+        model = _model(open_rate=rate)
+        kwargs: dict[str, Any] = {
+            "other_open_vents": 0,
+            "observed_rate": 0.01,
+            "minutes_open": 10.0,
+        }
+        assert predictor.live_rate(model, outside_gap=-10.0, **kwargs) is None
+        # At gap 0 the learned 0.1 clamps the same observation up to 0.05.
+        assert predictor.live_rate(model, outside_gap=0.0, **kwargs) == pytest.approx(0.05)
 
     @pytest.mark.parametrize(
         ("others", "expected"),
@@ -557,7 +587,7 @@ def test_a_learning_placeholder_model_predicts_nothing() -> None:
         predictor.live_rate(
             model, other_open_vents=0, outside_gap=None, observed_rate=None, minutes_open=0.0
         )
-        == 0.0
+        is None
     )
     assert not predictor.predict_reaches_target_alone(
         model,
