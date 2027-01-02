@@ -182,8 +182,9 @@ class TestStartupLogging:
             client = await client_with_url("https://Plenum.example.com:443/ui/")
         assert client.app["external_origin"] == PUBLIC
         assert (
-            f"plenum_external_url: requests from origin {PUBLIC} are accepted as same-site"
+            "plenum_external_url is set: requests from its origin are accepted as same-site"
         ) in caplog.text
+        assert "plenum.example.com" not in caplog.text.lower()
 
     async def test_unusable_url_warns_and_is_not_used(self, client_with_url, caplog) -> None:
         with caplog.at_level(logging.WARNING, logger="backend.main"):

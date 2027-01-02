@@ -221,9 +221,7 @@ async def csrf_middleware(request: web.Request, handler: Handler) -> web.StreamR
             trusted = request.app.get("external_origin")
             if origin not in (f"http://{host}", f"https://{host}") and origin != trusted:
                 if trusted:
-                    # The configured origin is in the startup log; it is not
-                    # repeated here (CodeQL reads app-dict values as secrets,
-                    # because the internal token lives in the same mapping).
+                    # The configured origin is not logged (see build_app).
                     log.warning(
                         "CSRF check failed: Origin %s matches neither Host %s nor "
                         "the origin of plenum_external_url",
@@ -380,10 +378,9 @@ def build_app(
     trusted_origin = external_origin(raw_external)
     app["external_origin"] = trusted_origin
     if trusted_origin:
-        log.info(
-            "plenum_external_url: requests from origin %s are accepted as same-site",
-            trusted_origin,
-        )
+        # The origin itself is not logged: CodeQL treats any value parsed from
+        # this URL as possibly carrying credentials (user:password@host).
+        log.info("plenum_external_url is set: requests from its origin are accepted as same-site")
     elif raw_external:
         log.warning(
             "plenum_external_url is not an http:// or https:// URL with a host, so "
