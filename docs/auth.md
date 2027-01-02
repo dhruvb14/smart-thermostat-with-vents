@@ -110,7 +110,7 @@ env var of the same name, so standalone Docker sets the env var directly:
 | `oidc_configuration_url` / `OIDC_CONFIGURATION_URL` | yes | Your IdP's `…/.well-known/openid-configuration` discovery URL. |
 | `oidc_client_id` / `OIDC_CLIENT_ID` | yes | The OAuth client you register with the IdP for Plenum. |
 | `oidc_client_secret` / `OIDC_CLIENT_SECRET` | yes | That client's secret (a `password`-typed option, masked in the add-on UI). |
-| `plenum_external_url` / `PLENUM_EXTERNAL_URL` | yes | Public base URL of the Plenum web UI. The **redirect URI** is `<plenum_external_url>/api/auth/oidc/callback` — register exactly that at your IdP. |
+| `plenum_external_url` / `PLENUM_EXTERNAL_URL` | yes | Public base URL of the Plenum web UI. The **redirect URI** is `<plenum_external_url>/api/auth/oidc/callback` — register exactly that at your IdP. Also used without OIDC: see [Behind a reverse proxy](#behind-a-reverse-proxy). |
 | `oidc_scopes` / `OIDC_SCOPES` | no | Space-separated scopes (default `openid email profile`; `openid` is added if you omit it). |
 | `oidc_allowed_users_glob` / `OIDC_ALLOWED_USERS_GLOB` | no | Glob over the authenticated identity (email, then username, then `sub`) allowed in. Default `*` (**anyone** your IdP authenticates — narrow this in production, e.g. `*@example.com`). |
 | `oidc_provider_name` / `OIDC_PROVIDER_NAME` | no | Label for the button, e.g. `Authelia` (default `SSO`). |
@@ -214,14 +214,22 @@ backwards-compatibility guarantee.
   also sending credentials in the clear — turn on **Settings → HTTPS**
   ([HTTPS](./https.md)), put a TLS-terminating reverse proxy in front, or just
   use ingress.
-- **Reverse proxies.** The SPA sends an `X-Requested-With` header, so its REST
-  requests clear the CSRF check via the exempt-header path and work even behind a
-  proxy that rewrites `Host`. Two things still key on what the add-on sees on the
-  wire: the `Secure` cookie flag (set only when the add-on's own connection is
-  TLS) and the CSRF `Origin` check on the **WebSocket** `/ws` handshake (which
-  can't send a custom header). If you front Plenum with a TLS-terminating /
-  Host-rewriting proxy, forward the original `Host` and scheme so those two agree
-  with the external URL.
+- <a id="behind-a-reverse-proxy"></a>**Behind a reverse proxy.** The SPA sends an
+  `X-Requested-With` header, so its REST requests clear the CSRF check via the
+  exempt-header path and work even behind a proxy that rewrites `Host`. The
+  **WebSocket** `/ws` handshake (the live updates on the Dashboard and the Logs
+  feed) can't send a custom header, so it is checked on `Origin`: it passes when
+  `Origin` is `http://<Host>` or `https://<Host>` as Plenum sees `Host`, **or**
+  when `Origin` exactly equals the origin of `plenum_external_url` (#827). So if
+  your proxy rewrites `Host`, set `plenum_external_url` to the address you open
+  Plenum at (for example `https://plenum.example.com`), or forward the original
+  `Host`. Only the origin counts: scheme, host and port, lower-cased, with the
+  default port dropped; any path is ignored. It is an exact match, with no
+  wildcards or subdomains, so `http://` vs `https://` or a different port is
+  still refused. A refused request gets `403 CSRF check failed` and the server log
+  says which `Origin` and `Host` it saw. This is a CSRF check only, not a login:
+  `require_auth` still applies. The `Secure` cookie flag still keys on what the
+  add-on sees on the wire (set only when the add-on's own connection is TLS).
 - **Not verified against a live Supervisor.** The development/CI environment is
   not attached to Home Assistant, so the ingress-trust path and the Supervisor
   `/auth` login are covered by unit/integration tests and confirmed from HA
