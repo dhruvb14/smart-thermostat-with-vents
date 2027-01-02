@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.46.0-beta.5 — building toward v0.46.0
+## 0.46.0-beta.6 — building toward v0.46.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
