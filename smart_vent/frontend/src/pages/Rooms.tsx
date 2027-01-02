@@ -22,6 +22,8 @@ import {
   getOverrides,
   clearOverride,
   getSensorHealth,
+  getRoomAdaptive,
+  type RoomAdaptive,
   type StaleSensor,
   type IgnoredSensor,
   CONTROL_METHOD_LABELS,
@@ -39,6 +41,13 @@ import EntityPicker from "../components/EntityPicker";
 import ConfirmDialog from "../components/ConfirmDialog";
 import HoldModal from "../components/HoldModal";
 import VentLeakWarning from "../components/VentLeakWarning";
+import AdaptiveThresholds from "../components/AdaptiveThresholds";
+import {
+  OFFSET_WARNING,
+  ROOM_SWITCH_NEEDS_THERMOSTAT,
+  offsetTooLarge,
+  roomAdaptiveHelp,
+} from "../adaptive";
 import { EcoWorkedExample } from "../components/EcoMode";
 import { ECO_NUMERIC_FIELDS, type EcoNumericKey } from "../eco";
 import { sanitizeRoomName } from "../roomNames";
@@ -67,7 +76,8 @@ function RoomSettings({
   onCancel: () => void;
   onSaved: (saved: Room) => void;
 }) {
-  const { toDisplay, toDisplayDelta, displayBound, unitLabel } = useUnit();
+  const { toDisplay, toDisplayDelta, toStorageDelta, displayBound, unitLabel, isCelsius } =
+    useUnit();
   const [name, setName] = useState(room?.name ?? "");
   const [thermostat, setThermostat] = useState(room?.thermostat_entity_id ?? "");
   const [sysTemp, setSysTemp] = useState(
@@ -126,6 +136,15 @@ function RoomSettings({
   // The feature is inert without an outside temperature sensor, so the controls
   // are disabled until one is configured (system-wide setting).
   const [hasOutsideSensor, setHasOutsideSensor] = useState(false);
+  // Adaptive vent control (Issue #808): the room's switch, and the read-only
+  // thresholds in use. The thresholds are fetched data, so they follow the
+  // #600 loading gate: nothing renders until the fetch settles, and a failed
+  // fetch shows a warning instead of made-up numbers. A new room has nothing
+  // learned yet and nothing to fetch.
+  const [adaptiveEnabled, setAdaptiveEnabled] = useState(room?.adaptive_vent_enabled ?? false);
+  const [adaptive, setAdaptive] = useState<RoomAdaptive | null>(null);
+  const [adaptiveLoading, setAdaptiveLoading] = useState(room !== null);
+  const [adaptiveLoadFailed, setAdaptiveLoadFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -141,10 +160,44 @@ function RoomSettings({
     };
   }, []);
 
+  const roomId = room?.id;
+  useEffect(() => {
+    if (!roomId) return;
+    // Only the live run may write state: StrictMode's first run is dropped.
+    let cancelled = false;
+    getRoomAdaptive(roomId)
+      .then((r) => {
+        if (cancelled) return;
+        setAdaptive(r);
+        setAdaptiveLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAdaptiveLoadFailed(true);
+        setAdaptiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId]);
+
   // Widened deadband must be >= the selected thermostat's deadband. The
   // thermostat stores it in °F; show/compare in display units.
   const selectedThermo = thermostats.find((t) => t.thermostat_entity_id === thermostat);
   const thermoDeadbandDisplay = toDisplayDelta(selectedThermo?.deadband ?? 0.5);
+  // Adaptive vent control needs the thermostat's master switch first. A room
+  // that is adaptive for a cycle type no longer uses pre-cool/pre-heat for it:
+  // the skip-or-ride-along prediction replaces it (while a type is still
+  // learning, today's rules, pre-cool/pre-heat included, stay in charge).
+  const thermoAdaptiveOn = selectedThermo?.adaptive_vent_enabled ?? false;
+  const adaptiveTypes =
+    thermoAdaptiveOn && adaptiveEnabled && adaptive
+      ? (["heating", "cooling"] as const).filter(
+          (t) => adaptive.cycle_types[t === "heating" ? "heat" : "cool"].status === "adaptive"
+        )
+      : [];
+  const ambientReplaced = adaptiveTypes.length === 2;
+  const offsetWarn = offsetTooLarge(parseFloat(tempOffset), toStorageDelta);
 
   const save = async () => {
     if (!name.trim()) {
@@ -261,6 +314,7 @@ function RoomSettings({
         ambient_suppression_min_differential: parseFloat(ambientMinDiff) || 0,
         ambient_suppression_deadband: parseFloat(ambientDeadband) || 0,
         ambient_suppression_off_schedule_window_min: parseInt(ambientWindow, 10) || 0,
+        adaptive_vent_enabled: adaptiveEnabled,
         notes,
         // Eco Mode overrides (Issue #404). Tri-state enable; each numeric field
         // is null (inherit) when left blank, otherwise the raw display value.
@@ -419,16 +473,24 @@ function RoomSettings({
             onChange={(e) => setTempOffset(e.target.value)}
           />
           <div className="form-hint">
-            Compensates for temperature drift after the vent closes. The offset is added to the
-            room's measured temperature before comparing to the schedule target — so the vent closes
-            earlier, leaving room for drift.
+            Sensor correction only: added to the room&rsquo;s sensor reading before it is compared
+            with the target. Use it when a sensor reads high or low.
             <br />
-            <strong>Example:</strong> your schedule targets 70°F in cooling, but this room always
-            ends up at 67°F even after the vent closes. Set offset to <strong>+3</strong> — the
-            system will now close the vent when the room reads 67°F (67 + 3 = 70, "at target"), and
-            the room drifts to ~70°F instead of 67°F. Leave at 0 if the room reaches its target
-            accurately.
+            <strong>Example:</strong> a thermometer beside the sensor reads 70{unitLabel} while the
+            sensor reports 71{unitLabel}. Set the offset to <strong>-1</strong>. Leave it at 0 if
+            the sensor reads true. To stop rooms overshooting after the vent closes, turn on
+            adaptive vent control below instead.
           </div>
+          {offsetWarn && (
+            <div
+              className="form-hint"
+              role="status"
+              data-testid="room-offset-warning"
+              style={{ color: "var(--orange)" }}
+            >
+              {OFFSET_WARNING}
+            </div>
+          )}
         </div>
 
         <div className="form-group">
@@ -463,6 +525,48 @@ function RoomSettings({
 
         <hr className="divider" />
 
+        {/* Adaptive vent control (Issue #808): the room's switch and the
+            read-only thresholds in use. */}
+        <div className="form-group">
+          <label
+            htmlFor="room-adaptive-enabled"
+            style={{ display: "flex", alignItems: "center", gap: ".5rem", cursor: "pointer" }}
+          >
+            <input
+              id="room-adaptive-enabled"
+              type="checkbox"
+              checked={adaptiveEnabled}
+              disabled={!thermoAdaptiveOn}
+              onChange={(e) => setAdaptiveEnabled(e.target.checked)}
+            />
+            <span>Adaptive vent control</span>
+          </label>
+          {!thermoAdaptiveOn && (
+            <div className="form-hint" style={{ color: "var(--orange)" }}>
+              {ROOM_SWITCH_NEEDS_THERMOSTAT}
+            </div>
+          )}
+          <div className="form-hint">{roomAdaptiveHelp(isCelsius)}</div>
+          {adaptive && <AdaptiveThresholds data={adaptive} />}
+          {adaptiveLoadFailed && (
+            <div className="form-hint" role="alert" style={{ color: "var(--orange)" }}>
+              {
+                "Couldn't load the thresholds in use, so none are shown. Reload the page to try again."
+              }
+            </div>
+          )}
+          {!room && (
+            <div className="form-hint">
+              The thresholds in use show here once the room is saved and has learned a little.
+            </div>
+          )}
+          {adaptiveLoading && (
+            <div className="form-hint text-muted">Loading the thresholds in use…</div>
+          )}
+        </div>
+
+        <hr className="divider" />
+
         <div className="form-group">
           <label
             htmlFor="room-ambient-enabled"
@@ -472,13 +576,22 @@ function RoomSettings({
               id="room-ambient-enabled"
               type="checkbox"
               checked={ambientEnabled}
-              disabled={!hasOutsideSensor}
+              disabled={!hasOutsideSensor || ambientReplaced}
               onChange={(e) => setAmbientEnabled(e.target.checked)}
             />
             <span>
               Skip presence heating/cooling when the weather will do it for me (pre-cool / pre-heat)
             </span>
           </label>
+          {adaptiveTypes.length > 0 && (
+            <div
+              className="form-hint"
+              data-testid="room-ambient-adaptive-note"
+              style={{ color: "var(--orange)" }}
+            >
+              {`Adaptive vent control decides this for ${adaptiveTypes.join(" and ")} now.`}
+            </div>
+          )}
           {!hasOutsideSensor && (
             <div className="form-hint" style={{ color: "var(--orange)" }}>
               Add an outside temperature sensor on the <strong>Thermostats</strong> page to use this
@@ -498,7 +611,10 @@ function RoomSettings({
         </div>
 
         {ambientEnabled && (
-          <>
+          <fieldset
+            disabled={ambientReplaced}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+          >
             <div className="form-group">
               <label className="form-label" htmlFor="room-ambient-mode">
                 When to apply
@@ -591,7 +707,7 @@ function RoomSettings({
                 setpoint always overrides this.
               </div>
             </div>
-          </>
+          </fieldset>
         )}
 
         {/* Eco Mode per-room override (Issue #404). Every field inherits the

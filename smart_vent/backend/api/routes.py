@@ -36,6 +36,8 @@ from .. import (
     tz,
     vent_leaks,
 )
+from ..adaptive import constants as adaptive_constants
+from ..adaptive.thermal import CycleType, Fitted, RoomThermalModel
 from ..engine import room_manager
 from ..models import (
     VALID_CONTROL_METHODS,
@@ -1470,6 +1472,116 @@ async def _vent_leaks_body(conn: Any, room: Room) -> dict[str, Any]:
         "counting_since": counting_since.isoformat() if counting_since else None,
         "modes": modes,
     }
+
+
+@docs(tags=["rooms"], summary="Adaptive vent control status for a room (Issue #808)")
+@response_schema(schemas.RoomAdaptiveSchema)
+@routes.get("/api/rooms/{room_id}/adaptive")
+async def get_room_adaptive(request: web.Request) -> web.Response:
+    """What adaptive vent control has learned for this room and uses right now.
+
+    For heating and cooling separately: whether the room is still learning
+    (with its progress toward 7 days and 10 cycles) or adaptive, and each value
+    in use with its source. While a cycle type is learning, the engine runs
+    today's rules, so its values are ``null`` with source ``default`` (the
+    early-close amount is ``0``: the vent closes at target). Fitted values are
+    evaluated at the current outside gap (outside − corrected room temperature)
+    when both readings exist, else at their median.
+
+    Read-only, and never converted: every temperature is °F (the amounts and
+    rates are °F deltas); the UI converts for display.
+    """
+    conn = await get_conn(request)
+    room = await db.get_room(conn, request.match_info["room_id"])
+    if not room:
+        return error("Room not found", 404)
+    tc = await db.get_thermostat_config(conn, room.thermostat_entity_id)
+    models = await db.get_room_thermal_models(conn, room.id)
+    outside = await _current_outside_temp(request, conn)
+    room_temp = _current_room_temp(request, room)
+    gap = outside - room_temp if outside is not None and room_temp is not None else None
+    return json_response(
+        {
+            "room_id": room.id,
+            "thermostat_enabled": tc.adaptive_vent_enabled,
+            "room_enabled": room.adaptive_vent_enabled,
+            "outside_temp_f": outside,
+            "room_temp_f": room_temp,
+            "offset_warn_f": adaptive_constants.OFFSET_WARN_F,
+            "cycle_types": {
+                str(ct): _adaptive_cycle_type_body(models.get(ct), gap) for ct in CycleType
+            },
+        }
+    )
+
+
+async def _current_outside_temp(request: web.Request, conn: Any) -> float | None:
+    """The configured outside sensor's reading in °F, or None if unset/unreadable."""
+    entity_id = await db.get_system_setting(conn, "outside_temperature_entity_id", "")
+    if not entity_id:
+        return None
+    value: float | None = request.app["ha"].get_numeric_state(entity_id)
+    return value
+
+
+def _current_room_temp(request: web.Request, room: Room) -> float | None:
+    """The room's sensor-corrected temperature (°F), as the engine sees it, or None.
+
+    Uses the thermostat engine's own average (fresh, plausible sensors only)
+    without triggering a fresh evaluation, plus the room's offset.
+    """
+    engine = request.app["scheduler"].get_engine(room.thermostat_entity_id)
+    if engine is None:
+        return None
+    avg: float | None = engine._get_avg_temp(room, refresh=False)
+    return None if avg is None else avg + room.temp_offset
+
+
+def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None) -> dict[str, Any]:
+    """One cycle type's entry in ``RoomAdaptiveSchema`` (Issue #808)."""
+    ready = model is not None and model.ready
+
+    def default(value: float | None = None) -> dict[str, Any]:
+        return {"value": value, "source": "default"}
+
+    def fitted(f: Fitted) -> dict[str, Any]:
+        # A value the learner had no observations for is the zero default the
+        # engine falls back to, so say so rather than calling it learned.
+        if f.points > 0:
+            return {"value": f.value(gap), "source": "learned"}
+        return default(f.value(gap))
+
+    body: dict[str, Any] = {
+        "status": "adaptive" if ready else "learning",
+        "days_used": model.days_used if model else 0.0,
+        "days_needed": adaptive_constants.LEARN_MIN_DAYS,
+        "cycles_used": model.cycles_used if model else 0,
+        "cycles_needed": adaptive_constants.LEARN_MIN_CYCLES,
+        "early_close_cap_f": adaptive_constants.EARLY_CLOSE_CAP_F,
+    }
+    if model is None or not model.ready:
+        body.update(
+            delay_min=default(),
+            open_rate_f_per_min={str(b): default() for b in adaptive_constants.OTHER_VENT_BUCKETS},
+            carry_over_f=default(),
+            leak_f_per_min=default(),
+            idle_drift_f_per_hour=default(),
+            # Today's rules close the vent at target: nothing early.
+            early_close_now_f=default(0.0),
+        )
+        return body
+    body.update(
+        delay_min={"value": model.delay_min, "source": "learned"},
+        open_rate_f_per_min={
+            str(b): fitted(model.open_rate[b]) for b in adaptive_constants.OTHER_VENT_BUCKETS
+        },
+        carry_over_f=fitted(model.carry_over),
+        leak_f_per_min=fitted(model.leak),
+        idle_drift_f_per_hour=fitted(model.idle_drift),
+        # Filled in by the engine integration (the live early-close amount).
+        early_close_now_f={"value": None, "source": "learned"},
+    )
+    return body
 
 
 @docs(tags=["vents"], summary="Add a vent to a room")

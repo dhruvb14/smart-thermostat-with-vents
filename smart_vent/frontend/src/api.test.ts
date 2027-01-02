@@ -726,6 +726,13 @@ describe("API Client", () => {
     expect(fetch).toHaveBeenCalledWith("/api/rooms/a%2Fb/vent-leaks", expect.anything());
   });
 
+  it("getRoomAdaptive fetches one room's adaptive status, id escaped (#808)", async () => {
+    const body = { room_id: "a/b", thermostat_enabled: false, room_enabled: false };
+    mockJsonResponse(body);
+    expect(await api.getRoomAdaptive("a/b")).toEqual(body);
+    expect(fetch).toHaveBeenCalledWith("/api/rooms/a%2Fb/adaptive", expect.anything());
+  });
+
   it("resetVentLeaks POSTs the restart for one room (#806)", async () => {
     mockJsonResponse({});
     await api.resetVentLeaks("a/b");

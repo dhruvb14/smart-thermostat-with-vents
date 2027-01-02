@@ -22,6 +22,7 @@ import OutsideTempPicker from "../components/OutsideTempPicker";
 import { EcoWorkedExample } from "../components/EcoMode";
 import FanSettings from "../components/FanSettings";
 import CollapsibleSection, { Chevron, MoreHint } from "../components/CollapsibleSection";
+import { thermostatAdaptiveHelp } from "../adaptive";
 import { fanError } from "../fan";
 import { ECO_NUMERIC_FIELDS } from "../eco";
 import { useTimeZone, useUnit } from "../contexts";
@@ -391,7 +392,7 @@ function ThermostatCard({
   cardOpen: boolean;
   onToggleCard: () => void;
 }) {
-  const { unitLabel, toDisplay, toDisplayDelta } = useUnit();
+  const { unitLabel, toDisplay, toDisplayDelta, isCelsius } = useUnit();
   const tz = useTimeZone();
   // Form state holds temperatures in DISPLAY units (°C or °F as the user
   // sees them). The backend converts to storage (°F) on the write boundary
@@ -1353,6 +1354,29 @@ function ThermostatCard({
             setForm={setForm}
             lockoutSectionId={sectionDomId(config.thermostat_entity_id, "protection")}
           />
+        )}
+
+        {/* Adaptive vent control master switch (Issue #808). Off by default;
+            each room also needs its own switch on the Rooms page. */}
+        {section(
+          "adaptive",
+          <div className="form-group" style={{ maxWidth: 640 }}>
+            <label
+              htmlFor={`thermo-${config.thermostat_entity_id}-adaptive`}
+              style={{ display: "flex", alignItems: "center", gap: ".5rem", cursor: "pointer" }}
+            >
+              <input
+                id={`thermo-${config.thermostat_entity_id}-adaptive`}
+                type="checkbox"
+                checked={form.adaptive_vent_enabled ?? false}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, adaptive_vent_enabled: e.target.checked }))
+                }
+              />
+              <span>Adaptive vent control</span>
+            </label>
+            <div className="form-hint">{thermostatAdaptiveHelp(isCelsius)}</div>
+          </div>
         )}
 
         {section(
