@@ -29,6 +29,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .mcp_openapi import ToolSpec, build_tool_specs
+from .version import RUNNING_VERSION
 
 log = logging.getLogger(__name__)
 
@@ -179,7 +180,9 @@ def build_mcp_server(
             )
             raise MCPError(types.INTERNAL_ERROR, f"Tool '{params.name}' failed to execute") from exc
 
-    return Server("plenum", on_list_tools=_on_list_tools, on_call_tool=_on_call_tool)
+    return Server(
+        "plenum", version=RUNNING_VERSION, on_list_tools=_on_list_tools, on_call_tool=_on_call_tool
+    )
 
 
 def _extract_bearer(scope: Scope) -> str | None:

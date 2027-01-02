@@ -366,6 +366,25 @@ async def test_handshake_negotiates_each_supported_revision(
     assert len(tools) > 50, f"only {len(tools)} tools on revision {revision}"
 
 
+async def test_server_reports_the_running_version(target: ConformanceTarget) -> None:
+    """The handshake and the status tool name the same version REST reports (#828).
+
+    MCP clients show ``serverInfo.version`` natively, so a caller can tell which
+    Plenum build it is talking to without inferring it from response fields."""
+    status, body = await target.rest("GET", "/api/system/status")
+    assert status == 200
+    running = body["version"]
+    assert isinstance(running, str) and running
+
+    client = target.client()
+    result = await client.initialize(PROTOCOL_REVISIONS[-1])
+    assert result["serverInfo"]["version"] == running
+
+    reply = await client.call_tool_raw("get_system_status", {})
+    assert not tool_failed(reply), reply
+    assert tool_result_json(reply)["version"] == running
+
+
 async def test_session_id_matches_transport_mode(target: ConformanceTarget) -> None:
     """A stateful server issues an Mcp-Session-Id; a stateless one never does.
 

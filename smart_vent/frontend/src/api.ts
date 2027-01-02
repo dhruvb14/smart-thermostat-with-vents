@@ -381,6 +381,23 @@ export interface SystemStatus {
   mqtt_enabled?: boolean;
   // Read-only reflection of the `require_auth` add-on option (#373).
   require_auth?: boolean;
+  // The running backend's version, from the image's config.yaml (#828).
+  version?: string;
+}
+
+// Whether a newer Plenum is published for the running channel (#828). The
+// backend reads the channel's config.yaml on GitHub only when asked.
+export interface UpdateCheck {
+  current_version: string;
+  channel: "stable" | "beta" | null;
+  latest_version: string | null;
+  update_available: boolean;
+  checked_at: string | null;
+  // "ok" | "unavailable" (GitHub not reachable) | "not_applicable" (dev/CI build)
+  status: "ok" | "unavailable" | "not_applicable";
+  dismissed_version: string | null;
+  // True when the banner for latest_version was dismissed; a newer one clears it.
+  dismissed: boolean;
 }
 
 export interface AuthStatus {
@@ -762,6 +779,13 @@ export const setLogRetention = (data: Partial<LogRetentionSettings>) =>
   });
 
 export const getSystemStatus = () => api<SystemStatus>("/api/system/status");
+export const getUpdateCheck = (refresh = false) =>
+  api<UpdateCheck>(`/api/system/update-check${refresh ? "?refresh=true" : ""}`);
+export const dismissUpdate = (version: string) =>
+  api<UpdateCheck>("/api/system/update-check/dismiss", {
+    method: "POST",
+    body: JSON.stringify({ version }),
+  });
 
 // --- Authentication (#373) ---
 export const getAuthStatus = () => api<AuthStatus>("/api/auth/status");

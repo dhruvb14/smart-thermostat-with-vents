@@ -61,6 +61,16 @@ describe("Settings page", () => {
     vi.mocked(api.downloadBackup).mockReturnValue(undefined);
     // The MQTT card polls on mount (#519). Default to "no broker configured",
     // which is what a stock install reports.
+    vi.mocked(api.getUpdateCheck).mockResolvedValue({
+      current_version: "0.45.0",
+      channel: "stable",
+      latest_version: "0.45.0",
+      update_available: false,
+      checked_at: "2025-06-04T14:00:00+00:00",
+      status: "ok",
+      dismissed_version: null,
+      dismissed: false,
+    });
     vi.mocked(api.getMqttStatus).mockResolvedValue(mqttStatus());
   });
 

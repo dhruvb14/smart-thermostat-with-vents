@@ -278,6 +278,36 @@ class SystemStatusSchema(Schema):
     # so the UI can show whether the direct-port/MCP auth boundary is enforced;
     # it is a deployment setting (config.yaml), not a runtime toggle.
     require_auth = fields.Bool()
+    # The running Plenum version (Issue #828), read from the image's
+    # config.yaml. Only behind login: /api/healthz stays {"ok": true}.
+    version = fields.Str(dump_only=True)
+
+
+class UpdateCheckSchema(Schema):
+    """Whether a newer Plenum is published for the running channel (Issue #828)."""
+
+    current_version = fields.Str()
+    channel = fields.Str(
+        allow_none=True, metadata={"description": "stable, beta, or null for a dev/CI build"}
+    )
+    latest_version = fields.Str(allow_none=True)
+    update_available = fields.Bool()
+    checked_at = fields.Str(
+        allow_none=True, metadata={"description": "ISO-8601 UTC time of the GitHub check"}
+    )
+    status = fields.Str(
+        metadata={"description": "ok, unavailable (GitHub not reachable) or not_applicable"}
+    )
+    dismissed_version = fields.Str(allow_none=True)
+    dismissed = fields.Bool(
+        metadata={
+            "description": "True when the banner for latest_version was dismissed; a newer version clears it"
+        }
+    )
+
+
+class UpdateDismissSchema(Schema):
+    version = fields.Str(required=True)
 
 
 class HttpsCertificateSchema(Schema):

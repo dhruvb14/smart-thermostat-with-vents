@@ -48,6 +48,7 @@ import { browserZone } from "./time";
 import UnitChangeBanner from "./components/UnitChangeBanner";
 import VacationModeBanner from "./components/VacationModeBanner";
 import EcoSuspendBanner from "./components/EcoSuspendBanner";
+import UpdateBanner from "./components/UpdateBanner";
 import MisconfiguredSensorsBanner from "./components/MisconfiguredSensorsBanner";
 
 /**
@@ -553,6 +554,7 @@ export default function App() {
           {/* Inside .main so it gets the same gutter (1.5rem) and top gap as the
             page content — i.e. 1:1 with the StaleSensorsBanner card — while
             still rendering above the page title. */}
+          <UpdateBanner />
           <VacationModeBanner />
           <EcoSuspendBanner />
           <MisconfiguredSensorsBanner />

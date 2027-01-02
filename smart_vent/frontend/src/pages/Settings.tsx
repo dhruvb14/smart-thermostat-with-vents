@@ -6,6 +6,7 @@ import HttpsCard from "../components/HttpsCard";
 import McpServerCard from "../components/McpServerCard";
 import McpTokensCard from "../components/McpTokensCard";
 import MqttBridgeCard from "../components/MqttBridgeCard";
+import VersionCard from "../components/VersionCard";
 
 // ---------------------------------------------------------------------------
 // Backup / Restore card (moved from the Thermostats page in #471 — it is an
@@ -131,11 +132,13 @@ export default function Settings() {
         <div>
           <div className="page-title">Settings</div>
           <div className="page-subtitle">
-            Add-on administration — the house time zone, the MCP server, its access tokens, the MQTT
-            bridge, HTTPS, and database backup.
+            Add-on administration — the running version, the house time zone, the MCP server, its
+            access tokens, the MQTT bridge, HTTPS, and database backup.
           </div>
         </div>
       </div>
+
+      <VersionCard />
 
       <TimeZoneCard />
 

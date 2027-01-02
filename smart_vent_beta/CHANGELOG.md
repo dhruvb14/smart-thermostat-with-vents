@@ -13,4 +13,5 @@
 - Adaptive vent control: learn each room's drift and close vents early (off by default) ([#832](https://github.com/dhruvb14/Plenum/pull/832))
 - Log a reason when a vent command fails with a blank error ([#833](https://github.com/dhruvb14/Plenum/pull/833))
 - Accept plenum_external_url as a trusted Origin so live updates work behind a proxy ([#834](https://github.com/dhruvb14/Plenum/pull/834))
+- Report the running version in the API and MCP, with an update-available banner ([#835](https://github.com/dhruvb14/Plenum/pull/835))
 - Adaptive vents: treat a learned open rate of 0 or less as not learned yet ([#837](https://github.com/dhruvb14/Plenum/pull/837))
