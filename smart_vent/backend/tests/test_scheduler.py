@@ -1017,6 +1017,44 @@ class TestTickEngine:
         await conn.close()
 
     @pytest.mark.asyncio
+    async def test_tick_timeout_is_logged_with_a_reason(self):
+        """#825: a bare TimeoutError used to leave the tick-failure event
+        ending in ": " with an empty error field."""
+        from backend.event_logger import EventLogger
+
+        ha = _make_ha()
+        event_logger = EventLogger()
+        sched = Scheduler(ha=ha, db_path=":memory:", event_logger=event_logger)
+        conn = await _setup_db()
+        sched._db_conn = conn
+        event_logger.set_conn(conn)
+        sched._vent_ctrl = MagicMock()
+
+        await _insert_room(conn, "r1", "Room 1", THERMO_A)
+        await sched._sync_engines()
+
+        engine = sched._engines[THERMO_A]
+        engine.load_room_sensors = AsyncMock()
+        engine.tick = AsyncMock(side_effect=TimeoutError())
+
+        with patch("asyncio.sleep", AsyncMock()):
+            await sched._tick_engine(THERMO_A, engine)
+
+        events = await db.get_event_logs(conn, category="engine", limit=10)
+        tick_errors = [e for e in events if e["level"] == "error" and "Tick failed" in e["message"]]
+        assert len(tick_errors) == 1
+        assert tick_errors[0]["message"] == (
+            f"Tick failed for {THERMO_A} after {_TICK_MAX_ATTEMPTS} attempts: timed out with no answer"
+        )
+        assert tick_errors[0]["details"] == {
+            "thermostat": THERMO_A,
+            "error": "timed out with no answer",
+            "error_type": "TimeoutError",
+            "attempts": _TICK_MAX_ATTEMPTS,
+        }
+        await conn.close()
+
+    @pytest.mark.asyncio
     async def test_pretick_db_error_is_retried_then_recovers(self):
         """A transient pre-tick failure (e.g. 'database is locked') must be
         retried, not silently dropped — the zone keeps being controlled. The
