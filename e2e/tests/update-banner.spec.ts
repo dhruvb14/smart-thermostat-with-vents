@@ -26,9 +26,7 @@ const UPDATE = {
 
 async function fakeUpdate(page: Page, answer: object = UPDATE): Promise<void> {
   await page.unroute("**/api/system/update-check**");
-  await page.route("**/api/system/update-check**", (route) =>
-    route.fulfill({ json: answer }),
-  );
+  await page.route("**/api/system/update-check**", (route) => route.fulfill({ json: answer }));
 }
 
 async function settle(page: Page): Promise<void> {
