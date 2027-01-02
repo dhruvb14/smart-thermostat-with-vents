@@ -19,11 +19,9 @@ Three kinds of test live here:
 - **Scenarios**: the design's six examples with ready models seeded straight
   into ``room_thermal_models`` (no dependence on the learner). Every scenario
   asserts the hard rule (a room in the cycle ends within END_CHECK_SHORT_F of
-  target, or the cycle is still running for it) and the 3°F cap. The ones that
-  need the engine to use the models are ``xfail(strict=True)`` until that
-  integration lands; they fail on the behaviour assertion, not on setup.
-  Scenarios 3, 5 and 6a describe behaviour that equals today's, so they are
-  plain tests that must keep passing once the engine uses the models.
+  target, or the cycle is still running for it) and the 3°F cap. Scenarios 3,
+  5 and 6a describe behaviour that equals today's; the others need the engine
+  to use the models.
 """
 
 from __future__ import annotations
@@ -429,11 +427,8 @@ async def test_no_outside_reading_falls_back_to_todays_ride_along(
 # The design's scenarios (ready models)
 # ----------------------------------------------------------------------
 
-P6 = "needs P6 engine integration (#808)"
-
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=P6)
 async def test_scenario1_cold_night_closes_early_and_settles_on_target(
     client, fake_ha, tick, monkeypatch
 ) -> None:
@@ -459,7 +454,6 @@ async def test_scenario1_cold_night_closes_early_and_settles_on_target(
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=P6)
 async def test_scenario2_winter_near_target_room_is_left_out(
     client, fake_ha, tick, monkeypatch
 ) -> None:
@@ -503,7 +497,6 @@ async def test_scenario3_summer_near_target_room_rides_along(
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=P6)
 async def test_scenario4_other_room_finishes_first_reopens_short_room(
     client, fake_ha, tick, monkeypatch
 ) -> None:
@@ -585,7 +578,6 @@ async def test_scenario6_new_room_uses_todays_rules(client, fake_ha, tick, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.xfail(strict=True, reason=P6)
 async def test_scenario6_room_switches_to_adaptive_once_learned(
     client, fake_ha, tick, monkeypatch
 ) -> None:

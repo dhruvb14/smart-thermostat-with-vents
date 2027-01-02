@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable, Coroutine
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any
@@ -22,10 +23,14 @@ from typing import Any
 import aiosqlite
 
 from .. import db, eco
+from ..adaptive import predictor
+from ..adaptive.constants import LIVE_RATE_MIN_MINUTES, OTHER_VENT_BUCKETS
+from ..adaptive.thermal import CycleType, RoomThermalModel
 from ..event_logger import EventLogger
 from ..ha_client import HAClient
 from ..models import (
     CycleLog,
+    CycleVentEvent,
     Room,
     RoomCycleState,
     RoomLiveState,
@@ -139,6 +144,109 @@ _AMBIENT_RATE_MIN_ELAPSED_MIN: float = 1.0 / 60.0
 # nominal 60s tick cadence, so the common (non-reactive) case is unaffected —
 # only bursts of reactive ticks get the "reuse" treatment.
 _AMBIENT_EVAL_MIN_INTERVAL_SEC: float = 30.0
+
+# ----------------------------------------------------------------------
+# Adaptive vent control (Issue #808)
+# ----------------------------------------------------------------------
+# A room is adaptive for a cycle only when the thermostat switch, the room
+# switch and a READY learned model for that cycle type are all there; every
+# other room runs today's code path untouched. The decisions themselves live
+# in ``backend/adaptive/predictor.py`` (pure functions); this file only feeds
+# them the engine's corrected temperatures (avg + temp_offset, °F) and acts on
+# the answers. Nothing here converts units.
+
+# Added to the early-close margin at the comparison so a reading that lands
+# exactly on the margin closes despite float error (68.0 + 1.4 is not exactly
+# 69.4 in binary). Far below the sensors' 0.1°F resolution, so it can never
+# decide a case a real reading would not.
+_ADAPTIVE_EPS_F: float = 1e-6
+
+# How far back the live open rate looks (minutes). Long enough for a
+# least-squares slope over 0.1°F sensor steps, short enough to pick up the
+# speed-up when another room's vent closes.
+LIVE_RATE_WINDOW_MIN: float = 10.0
+
+# Vent-event bookkeeping. An early close keeps the ``closed_reached_target``
+# ACTION (the learner and the #806 leak check read closed windows off that
+# action) and marks itself in the REASON, which is also how a restart tells an
+# early close from a close at target.
+ADAPTIVE_CLOSE_REASON = "adaptive early close"
+ADAPTIVE_END_REOPEN_ACTION = "reopened_adaptive_end_check"
+ADAPTIVE_BRING_BACK_ACTION = "opened_adaptive_bring_back"
+
+_MODE_CYCLE_TYPE: dict[str, CycleType] = {"heating": CycleType.HEAT, "cooling": CycleType.COOL}
+
+
+@dataclass
+class _LeftOut:
+    """A near-target room left out of the running cycle (design step 4).
+
+    ``samples`` are the engine's own corrected readings of the room, one per
+    tick since it was left out (trimmed to ``LIVE_RATE_WINDOW_MIN``), because
+    the cycle's temperature samples only cover rooms in the cycle.
+    """
+
+    left_at: datetime
+    samples: list[tuple[datetime, float]] = field(default_factory=list)
+
+
+def _slope_per_min(points: list[tuple[datetime, float]]) -> tuple[float | None, float]:
+    """Least-squares slope (°F/min) of time-ordered points, and their span (min).
+
+    Fewer than two points, or points all at one instant, have no slope.
+    """
+    if len(points) < 2:
+        return None, 0.0
+    t0 = points[0][0]
+    xs = [(ts - t0).total_seconds() / 60.0 for ts, _ in points]
+    span = xs[-1] - xs[0]
+    if span <= 0:
+        return None, 0.0
+    ys = [v for _, v in points]
+    mx = sum(xs) / len(xs)
+    my = sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True))
+    return sxy / sxx, span
+
+
+def _calling_estimate(
+    model: RoomThermalModel | None,
+    *,
+    distance: float,
+    other_open_vents: int,
+    outside_gap: float | None,
+    observed: float | None,
+    span_min: float,
+    minutes_open: float,
+) -> tuple[float, float | None]:
+    """``(distance, rate)`` of one calling room for ``predictor.others_remaining``.
+
+    A room with a learned rate for this many other open vents uses
+    ``predictor.live_rate`` (learned until ``LIVE_RATE_MIN_MINUTES`` of samples,
+    then the clamped observed rate), and the part of its delay still to come is
+    folded into the distance (``rate × delay_left``) so the minutes include it.
+    A room without one (no model, or an empty bucket, ``points == 0``) counts
+    with its observed rate once it has ``LIVE_RATE_MIN_MINUTES`` of samples,
+    else as unknown (None) — never as 0.
+    """
+    bucket = min(max(other_open_vents, 0), max(OTHER_VENT_BUCKETS))
+    rate: float | None
+    if model is not None and model.open_rate[bucket].points > 0:
+        rate = predictor.live_rate(
+            model,
+            other_open_vents=other_open_vents,
+            outside_gap=outside_gap,
+            observed_rate=observed,
+            minutes_open=span_min,
+        )
+        delay_left = max(model.delay_min - minutes_open, 0.0)
+    else:
+        rate = observed if observed is not None and span_min >= LIVE_RATE_MIN_MINUTES else None
+        delay_left = 0.0
+    if rate is not None and rate > 0 and distance > 0:
+        distance += rate * delay_left
+    return distance, rate
 
 
 class CycleState(Enum):
@@ -420,6 +528,36 @@ class CycleEngine:
         # rooms never leak into the active-room paths.
         self._overflow_room_states: dict[str, RoomCycleState] = {}
 
+        # Adaptive vent control (Issue #808). All of it is empty unless the
+        # thermostat switch is on, so a zone nobody opted in runs exactly the
+        # pre-#808 code path.
+        # Ready models for this tick, by room and cycle type — only rooms with
+        # both switches on and a READY model are present. Re-read every tick
+        # (a handful of indexed rows), so a refit or a switch flipped
+        # mid-cycle takes effect on the next tick.
+        self._adaptive_models: dict[str, dict[CycleType, RoomThermalModel]] = {}
+        # The outside reading of this tick (°F), None when unavailable.
+        self._adaptive_outside: float | None = None
+        # The early-close margin (°F) each adaptive room in the running cycle
+        # was judged with on the last monitor pass; read by the Rooms page.
+        self._adaptive_margins: dict[str, float] = {}
+        # Rooms whose vent closed EARLY this cycle (before target), still shut.
+        # Rebuilt from the vent events' reasons on restore.
+        self._adaptive_early_closed: set[str] = set()
+        # Rooms the end-of-cycle check already reopened this cycle (at most
+        # once each, so a room cannot flap). Rebuilt from vent events.
+        self._adaptive_end_reopened: set[str] = set()
+        # When a room's vent was last reopened mid-cycle (end check, min-runtime
+        # floor), so its live rate and delay start from that moment.
+        self._adaptive_opened_at: dict[str, datetime] = {}
+        # Near-target rooms left out of the running cycle (step 4).
+        self._left_out: dict[str, _LeftOut] = {}
+        # Rooms brought back this cycle, waiting for the join to record the
+        # vent event. A brought-back room is a cycle member from then on, and
+        # members are never left out, so it cannot be brought back twice — a
+        # restart included, because membership is rebuilt from the DB.
+        self._adaptive_brought_back: set[str] = set()
+
         # Fan purge after cycles + idle air circulation (Issue #779). Runs
         # after every tick; inert while every fan setting is at its default.
         self._fan = FanController(self)
@@ -448,6 +586,22 @@ class CycleEngine:
     def fan(self) -> FanController:
         """The zone's fan purge / circulation controller (Issue #779)."""
         return self._fan
+
+    def adaptive_margin(self, room_id: str, cycle_type: CycleType | None = None) -> float | None:
+        """The early-close margin (°F delta) the engine is using for a room now.
+
+        None unless a cycle is running, the room is adaptive in it, and (when
+        ``cycle_type`` is given) the running cycle is of that type. Read by
+        ``GET /api/rooms/{id}/adaptive`` (Issue #808).
+        """
+        if self._state != CycleState.RUNNING:
+            return None
+        if (
+            cycle_type is not None
+            and _MODE_CYCLE_TYPE.get(self._cycle_mode or "") is not cycle_type
+        ):
+            return None
+        return self._adaptive_margins.get(room_id)
 
     async def tick(self, conn: aiosqlite.Connection) -> None:
         """Main entry point — called by scheduler every 60s or on state change."""
@@ -838,6 +992,11 @@ class CycleEngine:
         # (Issue #248). Read once per tick; None when no sensor is configured or
         # it is unreadable, in which case the feature stays inert (fail-safe).
         outside_temp_f = await self._read_outside_temp(conn)
+        # Adaptive vent control (#808): this tick's ready models. Loaded before
+        # the mode vote because an adaptive room skips ambient suppression for
+        # its learned cycle types. Empty (no DB read) with the thermostat
+        # switch off.
+        await self._load_adaptive_models(conn, tc, new_active_map, outside_temp_f)
         # Per-room off_schedule_only window flags (only queried for rooms using
         # that mode). Threaded into both inference and filtering.
         off_schedule_ok = await self._compute_off_schedule_flags(conn, new_active_map)
@@ -947,6 +1106,13 @@ class CycleEngine:
             tc,
             off_schedule_ok,
         )
+        # Adaptive skip-or-ride-along (#808 step 4): a near-target room that is
+        # predicted to drift to target by itself sits this cycle out, and is
+        # brought back (once) if it does not drift as predicted.
+        if self._adaptive_models:
+            new_active_map = await self._apply_adaptive_ride_along(
+                conn, new_active_map, effective_mode, tc, outside_temp_f, off_schedule_ok
+            )
 
         if not new_active_map:
             if self._state != CycleState.IDLE:
@@ -1498,6 +1664,12 @@ class CycleEngine:
                     # _monitor_rooms repair the room (#615).
                     continue
                 joined_room_ids.add(room_id)
+                if room_id in self._adaptive_brought_back:
+                    # Brought back by adaptive control (#808 step 4).
+                    self._adaptive_brought_back.discard(room_id)
+                    await self._record_room_vent_events(
+                        conn, room_id, ADAPTIVE_BRING_BACK_ACTION, "drifting slower than predicted"
+                    )
                 # If this room was being held open as overflow, it is now a full
                 # active participant. Evict it from the overflow bookkeeping so
                 # the overflow management / cycle-end finalize don't later
@@ -1978,12 +2150,28 @@ class CycleEngine:
             elif self._cycle_runtime_satisfied(tc):
                 # Hold satisfied — terminate. Within-deadband drift does not
                 # block termination (the cycle has done its minimum runtime;
-                # equilibrium will settle out idle).
-                await self._terminate_cycle(conn)
-                return
+                # equilibrium will settle out idle). An adaptive room that
+                # closed early and would now finish short of target is
+                # reopened instead (#808 step 3), and the cycle runs on for it.
+                reopened = await self._adaptive_end_check(conn, hvac_mode, tc)
+                if not reopened:
+                    await self._terminate_cycle(conn)
+                    return
+                await self._release_min_runtime_hold(
+                    conn,
+                    reason="adaptive end-of-cycle check reopened " + ", ".join(reopened),
+                )
             else:
                 await self._apply_overflow_during_hold(conn, hvac_mode, tc)
                 return
+
+        # Adaptive vent control (#808): what every open calling room still
+        # needs, for the early-close margins. Empty with no adaptive room.
+        cycle_type = _MODE_CYCLE_TYPE.get(hvac_mode)
+        estimates: dict[str, tuple[float, float | None]] = {}
+        if self._adaptive_models and cycle_type is not None and self._cycle_log is not None:
+            estimates = await self._adaptive_estimates(conn, cycle_type, all_zone_vents)
+            self._adaptive_margins = {}
 
         all_at_target = True
         # Track WHY termination is blocked: when the only blockers are
@@ -2018,11 +2206,25 @@ class CycleEngine:
                 )
                 continue
 
-            # Apply per-room offset: positive offset compensates for post-closure
-            # drift (e.g. a room that overcools by 3°F gets offset=+3 so its vent
-            # closes 3°F before the actual target, and it drifts to target).
+            # Apply the per-room offset: a SENSOR CORRECTION (a sensor that reads
+            # high or low), not drift compensation — closing early for the
+            # drift after a vent closes is adaptive vent control's job (#808),
+            # and an offset used for drift on top of it would double-count.
             effective_avg = avg + ar.room.temp_offset
             at_target = _is_at_target(effective_avg, rcs.target_temp, hvac_mode)
+
+            # Adaptive vent control (#808 steps 1–2): an adaptive room's margin
+            # is recomputed every tick from carry-over + leak × the minutes the
+            # other open rooms still need (their live rates) + the post-cycle
+            # fan purge.
+            model = self._adaptive_model(room_id, cycle_type)
+            margin: float | None = None
+            if model is not None:
+                assert cycle_type is not None  # a model implies a cycle type
+                margin = self._adaptive_margin_now(
+                    room_id, rcs, model, cycle_type, tc, effective_avg, estimates
+                )
+                self._adaptive_margins[room_id] = margin
 
             if rcs.vent_closed_at is not None:
                 # Room already served this cycle (its vent is closed). #86: a
@@ -2041,16 +2243,37 @@ class CycleEngine:
                 # target to re-engage, then return to target to re-close), so
                 # this cannot flap; within-band drift stays "served" per #86.
                 # The pure-target close decision (#70) is untouched.
+                # For an adaptive room the end-of-cycle check (#808 step 3)
+                # replaces this reopen: an early close is by design short of
+                # target, so a deadband test would undo it as the margin
+                # shrinks.
                 band = _effective_deadband(ar.room, tc.deadband, ar.deadband_override)
-                if _drifted_past_deadband(effective_avg, rcs.target_temp, hvac_mode, band):
+                if model is None and _drifted_past_deadband(
+                    effective_avg, rcs.target_temp, hvac_mode, band
+                ):
                     await self._reopen_drifted_room(conn, room_id, ar, rcs, avg, band)
                     all_at_target = False
                     blocked_only_by_floor = False
                 continue
 
+            # An adaptive room closes once within its margin of target (#808
+            # step 1). ``closes_early`` is the case today's rules would not
+            # close yet.
+            closes_early = (
+                not at_target
+                and margin is not None
+                and cycle_type is not None
+                and predictor.should_close_early(
+                    corrected_temp=effective_avg,
+                    target=rcs.target_temp,
+                    cycle_type=cycle_type,
+                    margin=margin + _ADAPTIVE_EPS_F,
+                )
+            )
+
             # Served rooms (vent already closed) took the `continue` above, so
             # from here on every room's vent is still open.
-            if at_target:
+            if at_target or closes_early:
                 # Try to close the vent.
                 # Bug 6: if this is the last room whose vent still needs to close and
                 # the airflow floor would block the close, bypass the constraint and
@@ -2101,6 +2324,14 @@ class CycleEngine:
                         rcs.reached_at = datetime.now(UTC)
                     rcs.temp_at_end = avg
                     await db.upsert_room_cycle_state(conn, rcs)
+                    close_reason = f"avg={avg:.1f} target={rcs.target_temp}"
+                    if closes_early:
+                        self._adaptive_early_closed.add(room_id)
+                        close_reason = (
+                            f"{ADAPTIVE_CLOSE_REASON}: {close_reason} margin={margin:.2f}"
+                        )
+                    else:
+                        self._adaptive_early_closed.discard(room_id)
                     if self._cycle_log:
                         ts = rcs.vent_closed_at
                         for v in vents:
@@ -2112,10 +2343,17 @@ class CycleEngine:
                                     v.entity_id,
                                     room_id,
                                     "closed_reached_target",
-                                    f"avg={avg:.1f} target={rcs.target_temp}",
+                                    close_reason,
                                 )
                             except Exception as exc:
                                 log.debug("Failed to record closed_reached_target event: %s", exc)
+                    if closes_early:
+                        assert model is not None and margin is not None
+                        assert cycle_type is not None
+                        await self._log_adaptive_close(
+                            ar, rcs, model, cycle_type, effective_avg, margin
+                        )
+                        continue
                     offset_note = (
                         f", offset={ar.room.temp_offset:+.1f}°F" if ar.room.temp_offset != 0 else ""
                     )
@@ -2161,6 +2399,11 @@ class CycleEngine:
             # (_terminate_cycle re-opens the zone anyway), and stopping the
             # HVAC at target is strictly protective. The floor is never
             # violated — the deferred closes simply never happen.
+            # Adaptive rooms that closed early are checked first (#808 step
+            # 3): one expected to finish short of target reopens and the cycle
+            # runs on for it alone.
+            if await self._adaptive_end_check(conn, hvac_mode, tc):
+                return
             await self._terminate_cycle(conn)
 
     async def _reopen_drifted_room(
@@ -2470,6 +2713,7 @@ class CycleEngine:
         # Clear the in-memory overflow set (Issue #237). All zone vents are
         # re-opened on termination so any per-room overflow state is moot.
         self._overflow_room_ids = set()
+        self._reset_adaptive_cycle_state()
         # Start the compressor off-time lockout clock (Issue #208). Both normal
         # termination and abort stop the HVAC, so both arm the lockout.
         self._last_cycle_ended_at = datetime.now(UTC)
@@ -2645,6 +2889,7 @@ class CycleEngine:
         # Clear the in-memory overflow set (Issue #237). All zone vents are
         # re-opened on termination so any per-room overflow state is moot.
         self._overflow_room_ids = set()
+        self._reset_adaptive_cycle_state()
         # Start the compressor off-time lockout clock (Issue #208). Both normal
         # termination and abort stop the HVAC, so both arm the lockout.
         self._last_cycle_ended_at = datetime.now(UTC)
@@ -2807,11 +3052,23 @@ class CycleEngine:
         ):
             differential = room.ambient_suppression_min_differential
             wide = max(room.ambient_suppression_deadband, normal_deadband)
-            if effective < target and outside_temp >= target + differential:
+            # Adaptive vent control (#808 step 4) replaces ambient suppression
+            # for the cycle types a room has LEARNED (skip-or-ride-along does
+            # the coasting instead); a type still learning keeps it.
+            learned = self._adaptive_models.get(room.id, {})
+            if (
+                effective < target
+                and outside_temp >= target + differential
+                and CycleType.HEAT not in learned
+            ):
                 # Coast up: warm enough outside to drift up — relax heating only.
                 vote = "heat" if effective < target - wide else "off"
                 suppressed = vote != base
-            elif effective > target and outside_temp <= target - differential:
+            elif (
+                effective > target
+                and outside_temp <= target - differential
+                and CycleType.COOL not in learned
+            ):
                 # Coast down: cool enough outside to drift down — relax cooling only.
                 vote = "cool" if effective > target + wide else "off"
                 suppressed = vote != base
@@ -4497,6 +4754,9 @@ class CycleEngine:
 
         # Transition to RUNNING
         self._state = CycleState.RUNNING
+        # Adaptive vent control (#808): which rooms closed early and which the
+        # end-of-cycle check already reopened, from the vent events.
+        await self._restore_adaptive_state(conn, to_restore.id)
 
         # Force reconciliation on first tick — _last_setpoint_sent can't be
         # recovered from DB, so setpoint won't be checked, but mode drift will be.
@@ -5883,9 +6143,15 @@ class CycleEngine:
         predicate as the served-room reopen check in ``_monitor_rooms``.
         """
         drifted: list[str] = []
+        cycle_type = _MODE_CYCLE_TYPE.get(hvac_mode)
         for room_id, ar in self._active_rooms.items():
             rcs = self._room_cycle_states.get(room_id)
             if rcs is None:
+                continue
+            if self._adaptive_model(room_id, cycle_type) is not None:
+                # Adaptive rooms: the end-of-cycle check replaces this drift
+                # release (#808 step 3) — an early close sits short of target
+                # on purpose.
                 continue
             avg = self._get_avg_temp(ar.room)
             if avg is None:
@@ -6006,30 +6272,28 @@ class CycleEngine:
                 log.warning("Failed to persist in_min_runtime_hold flag: %s", exc)
 
         reopened: list[str] = []
+        # Adaptive rooms that closed EARLY stay shut (#808 step 5): reopening
+        # them to fill the minimum runtime would undo the early close. Only the
+        # airflow floor may reopen them (below).
+        cycle_type = _MODE_CYCLE_TYPE.get(self._cycle_mode or "")
+        stay_shut: list[str] = []
         for room_id in self._active_rooms:
             rcs = self._room_cycle_states.get(room_id)
             if rcs is None or rcs.vent_closed_at is None:
                 continue
-            vents = self._room_vents.get(room_id, [])
-            await self._vent.open_room_vents(vents)
-            rcs.vent_closed_at = None
-            await db.upsert_room_cycle_state(conn, rcs)
+            if (
+                room_id in self._adaptive_early_closed
+                and self._adaptive_model(room_id, cycle_type) is not None
+            ):
+                stay_shut.append(room_id)
+                continue
+            await self._hold_reopen_room(
+                conn, room_id, rcs, "cycle satisfied — held open for minimum runtime"
+            )
             reopened.append(room_id)
-            if self._cycle_log:
-                ts = datetime.now(UTC)
-                for v in vents:
-                    try:
-                        await db.insert_cycle_vent_event(
-                            conn,
-                            self._cycle_log.id,
-                            ts,
-                            v.entity_id,
-                            room_id,
-                            "reopened_min_runtime_hold",
-                            "cycle satisfied — held open for minimum runtime",
-                        )
-                    except Exception as exc:
-                        log.debug("Failed to record reopened_min_runtime_hold event: %s", exc)
+        if stay_shut:
+            assert cycle_type is not None  # a model implies a cycle type
+            reopened += await self._adaptive_floor_reopen(conn, cycle_type, stay_shut, reopened)
 
         if reopened:
             room_names = [self._active_rooms[r].room.name for r in reopened]
@@ -6263,6 +6527,664 @@ class CycleEngine:
                 except Exception as exc:
                     log.debug("Failed to finalize overflow room state: %s", exc)
         self._overflow_room_states = {}
+
+    # ------------------------------------------------------------------
+    # Adaptive vent control (Issue #808)
+    # ------------------------------------------------------------------
+
+    async def _load_adaptive_models(
+        self,
+        conn: aiosqlite.Connection,
+        tc: ThermostatConfig,
+        new_active_map: dict[str, ActiveRoom],
+        outside_temp_f: float | None,
+    ) -> None:
+        """Load this tick's READY models for the rooms in play.
+
+        A room is in ``_adaptive_models`` only when the thermostat switch and
+        its own switch are on and at least one cycle type is ready. With the
+        thermostat switch off nothing is read, so the rest of the engine sees
+        an empty map and runs today's code path. Vacation safety cycles never
+        use adaptive control: they run their own vent policy (#626).
+        """
+        self._adaptive_outside = outside_temp_f
+        self._adaptive_models = {}
+        if not tc.adaptive_vent_enabled or self._vacation_cycle:
+            return
+        # The fresh room rows win over the cycle's copies, so a room switch
+        # flipped mid-cycle counts from the next tick.
+        rooms = {rid: ar.room for rid, ar in self._active_rooms.items()}
+        rooms.update({rid: ar.room for rid, ar in new_active_map.items()})
+        for rid, room in rooms.items():
+            if not room.adaptive_vent_enabled:
+                continue
+            models = await db.get_room_thermal_models(conn, rid)
+            ready = {ct: m for ct, m in models.items() if m.ready}
+            if ready:
+                self._adaptive_models[rid] = ready
+
+    def _adaptive_model(
+        self, room_id: str, cycle_type: CycleType | None
+    ) -> RoomThermalModel | None:
+        """The room's ready model for this cycle type, or None (today's rules)."""
+        if cycle_type is None:
+            return None
+        return self._adaptive_models.get(room_id, {}).get(cycle_type)
+
+    @staticmethod
+    def _post_cycle_fan_min(tc: ThermostatConfig, cycle_type: CycleType) -> float:
+        """Minutes the blower keeps running after this cycle type (fan purge)."""
+        minutes = tc.fan_purge_heat_min if cycle_type is CycleType.HEAT else tc.fan_purge_cool_min
+        return float(max(minutes, 0))
+
+    def _adaptive_gap(self, corrected_temp: float) -> float | None:
+        """``outside − corrected room temperature`` this tick, None without outside."""
+        if self._adaptive_outside is None:
+            return None
+        return self._adaptive_outside - corrected_temp
+
+    def _vent_open_in_cycle(self, room_id: str) -> bool:
+        rcs = self._room_cycle_states.get(room_id)
+        return rcs is not None and rcs.vent_closed_at is None
+
+    async def _adaptive_estimates(
+        self,
+        conn: aiosqlite.Connection,
+        cycle_type: CycleType,
+        all_zone_vents: list[RoomVent],
+    ) -> dict[str, tuple[float, float | None]]:
+        """``(distance, rate)`` for every calling room of the cycle with an open vent.
+
+        The observed rate is the least-squares slope of the room's samples in
+        this cycle (``cycle_temp_samples``, so it survives a restart) from the
+        end of its delay after the vent opened, over the last
+        ``LIVE_RATE_WINDOW_MIN`` minutes. Rooms with no reading do not drive
+        the cycle's length (they never block termination), so they are left
+        out.
+        """
+        assert self._cycle_log is not None  # only asked inside a running cycle
+        now = datetime.now(UTC)
+        zone_open = self._vent._count_open_vents(all_zone_vents)
+        window_floor = now - timedelta(minutes=LIVE_RATE_WINDOW_MIN)
+        out: dict[str, tuple[float, float | None]] = {}
+        for rid, ar in self._active_rooms.items():
+            rcs = self._room_cycle_states.get(rid)
+            if rcs is None or rcs.vent_closed_at is not None:
+                continue
+            avg = self._get_avg_temp(ar.room)
+            if avg is None:
+                continue
+            effective = avg + ar.room.temp_offset
+            model = self._adaptive_model(rid, cycle_type)
+            opened_at = self._vent_opened_at(rid, rcs)
+            delay = model.delay_min if model is not None else 0.0
+            since = max(opened_at + timedelta(minutes=delay), window_floor)
+            samples = await db.get_cycle_temp_samples(conn, self._cycle_log.id, rid)
+            points = [
+                (smp.timestamp, smp.room_temp)
+                for smp in samples
+                if smp.room_temp is not None and smp.timestamp >= since
+            ]
+            slope, span = _slope_per_min(points)
+            own_open = self._vent._count_open_vents(self._room_vents.get(rid, []))
+            out[rid] = _calling_estimate(
+                model,
+                distance=predictor.distance_to_target(effective, rcs.target_temp, cycle_type),
+                other_open_vents=max(zone_open - own_open, 0),
+                outside_gap=self._adaptive_gap(effective),
+                observed=None if slope is None else cycle_type.sign * slope,
+                span_min=span,
+                minutes_open=(now - opened_at).total_seconds() / 60.0,
+            )
+        return out
+
+    def _vent_opened_at(self, room_id: str, rcs: RoomCycleState) -> datetime:
+        """When the room's vent last opened in this cycle (reopen, join or start)."""
+        assert self._cycle_log is not None  # only asked inside a running cycle
+        return self._adaptive_opened_at.get(room_id) or rcs.joined_at or self._cycle_log.started_at
+
+    def _adaptive_margin_now(
+        self,
+        room_id: str,
+        rcs: RoomCycleState,
+        model: RoomThermalModel,
+        cycle_type: CycleType,
+        tc: ThermostatConfig,
+        corrected_temp: float,
+        estimates: dict[str, tuple[float, float | None]],
+    ) -> float:
+        """How far before target (°F) this room's vent may close right now.
+
+        Carry-over + leak × (the other open rooms' remaining minutes + the
+        post-cycle fan purge), capped at 3°F (``predictor``).
+
+        Zero (close at target, as today) until the vent has been open for the
+        room's learned delay: carry-over is air the room has already received,
+        and a room that has not started moving has received none. Whether a
+        near-target room should sit a cycle out is the skip-or-ride-along
+        decision (step 4), not an early close at the first tick.
+
+        A room the end-of-cycle check reopened closes on carry-over only
+        (design step 3: no leak time is left to guess, so it cannot flap).
+        """
+        opened = self._vent_opened_at(room_id, rcs)
+        if (datetime.now(UTC) - opened).total_seconds() / 60.0 < model.delay_min:
+            return 0.0
+        gap = self._adaptive_gap(corrected_temp)
+        if room_id in self._adaptive_end_reopened:
+            return predictor.early_close_margin(
+                model, others_remaining_min=0.0, post_cycle_fan_min=0.0, outside_gap=gap
+            )
+        others = [
+            est
+            for rid, est in estimates.items()
+            if rid != room_id and self._vent_open_in_cycle(rid)
+        ]
+        return predictor.early_close_margin(
+            model,
+            others_remaining_min=predictor.others_remaining(others),
+            post_cycle_fan_min=self._post_cycle_fan_min(tc, cycle_type),
+            outside_gap=gap,
+        )
+
+    async def _log_adaptive_close(
+        self,
+        ar: ActiveRoom,
+        rcs: RoomCycleState,
+        model: RoomThermalModel,
+        cycle_type: CycleType,
+        corrected_temp: float,
+        margin: float,
+    ) -> None:
+        """Announce an early close, splitting the margin into carry-over and leak."""
+        carry = min(max(model.carry_over.value(self._adaptive_gap(corrected_temp)), 0.0), margin)
+        leak = margin - carry
+        early = predictor.distance_to_target(corrected_temp, rcs.target_temp, cycle_type)
+        log.info(
+            "Room %s closed %.1f°F before target %.1f°F (carry-over %.1f, leak %.1f)",
+            ar.room.name,
+            early,
+            rcs.target_temp,
+            carry,
+            leak,
+        )
+        if self._logger:
+            await self._logger.log(
+                "info",
+                "engine",
+                f"Closed {ar.room.name} vent {early:.1f}°F early "
+                f"(carry-over {carry:.1f}, leak {leak:.1f})",
+                {
+                    "room_id": ar.room.id,
+                    "room_name": ar.room.name,
+                    "target_temp": rcs.target_temp,
+                    "effective_avg": corrected_temp,
+                    "early_by_f": early,
+                    "margin_f": margin,
+                    "carry_over_f": carry,
+                    "leak_f": leak,
+                    "cycle_id": self._cycle_log.id if self._cycle_log else None,
+                },
+            )
+
+    async def _record_room_vent_events(
+        self, conn: aiosqlite.Connection, room_id: str, action: str, reason: str
+    ) -> None:
+        """Best-effort vent events for one room (diagnostics never abort a tick)."""
+        assert self._cycle_log is not None  # only called inside a running cycle
+        ts = datetime.now(UTC)
+        for v in self._room_vents.get(room_id, []):
+            try:
+                await db.insert_cycle_vent_event(
+                    conn, self._cycle_log.id, ts, v.entity_id, room_id, action, reason
+                )
+            except Exception as exc:
+                log.debug("Failed to record %s event: %s", action, exc)
+
+    async def _adaptive_end_check(
+        self, conn: aiosqlite.Connection, hvac_mode: str, tc: ThermostatConfig
+    ) -> list[str]:
+        """Reopen early-closed rooms that would finish short (design step 3).
+
+        Runs when the cycle is about to end. For each adaptive room whose vent
+        closed early, the expected finish (the carry-over still to come plus
+        leak during the post-cycle fan purge) is compared with its target; one
+        more than ``END_CHECK_SHORT_F`` short reopens, the cycle keeps running
+        for it, and the other rooms stay closed. Each room is reopened at most
+        once per cycle. Returns the names of the rooms reopened (empty: let the
+        cycle end).
+        """
+        if not self._adaptive_early_closed:
+            return []
+        cycle_type = _MODE_CYCLE_TYPE.get(hvac_mode)
+        now = datetime.now(UTC)
+        reopened: list[str] = []
+        for room_id in sorted(self._adaptive_early_closed - self._adaptive_end_reopened):
+            ar = self._active_rooms.get(room_id)
+            rcs = self._room_cycle_states.get(room_id)
+            model = self._adaptive_model(room_id, cycle_type)
+            avg = self._get_avg_temp(ar.room) if ar is not None else None
+            if (
+                ar is None
+                or rcs is None
+                or rcs.vent_closed_at is None
+                or model is None
+                or cycle_type is None
+                or avg is None
+            ):
+                continue
+            corrected = avg + ar.room.temp_offset
+            since_close = (now - rcs.vent_closed_at).total_seconds() / 60.0
+            blower_left = self._post_cycle_fan_min(tc, cycle_type)
+            gap = self._adaptive_gap(corrected)
+            if not predictor.end_check_short(
+                model,
+                corrected_temp=corrected,
+                target=rcs.target_temp,
+                cycle_type=cycle_type,
+                minutes_since_close=since_close,
+                blower_min_left=blower_left,
+                outside_gap=gap,
+            ):
+                continue
+            finish = predictor.expected_finish(
+                model,
+                corrected_temp=corrected,
+                cycle_type=cycle_type,
+                minutes_since_close=since_close,
+                blower_min_left=blower_left,
+                outside_gap=gap,
+            )
+            short = predictor.distance_to_target(finish, rcs.target_temp, cycle_type)
+            await self._vent.open_room_vents(self._room_vents.get(room_id, []))
+            rcs.vent_closed_at = None
+            rcs.temp_at_end = None
+            await db.upsert_room_cycle_state(conn, rcs)
+            self._adaptive_early_closed.discard(room_id)
+            self._adaptive_end_reopened.add(room_id)
+            self._adaptive_opened_at[room_id] = now
+            await self._record_room_vent_events(
+                conn,
+                room_id,
+                ADAPTIVE_END_REOPEN_ACTION,
+                f"would finish {short:.2f}°F short of target {rcs.target_temp}",
+            )
+            log.info(
+                "Reopened %s: would finish %.1f°F short of target %.1f°F",
+                ar.room.name,
+                short,
+                rcs.target_temp,
+            )
+            if self._logger:
+                await self._logger.log(
+                    "info",
+                    "engine",
+                    f"Reopened {ar.room.name}: would finish {short:.1f}°F short of target",
+                    {
+                        "room_id": room_id,
+                        "room_name": ar.room.name,
+                        "target_temp": rcs.target_temp,
+                        "effective_avg": corrected,
+                        "expected_finish_f": finish,
+                        "short_by_f": short,
+                        "cycle_id": self._cycle_log.id if self._cycle_log else None,
+                    },
+                )
+            reopened.append(ar.room.name)
+        return reopened
+
+    async def _apply_adaptive_ride_along(
+        self,
+        conn: aiosqlite.Connection,
+        rooms: dict[str, ActiveRoom],
+        mode: str,
+        tc: ThermostatConfig,
+        outside_temp: float | None,
+        off_schedule_ok: dict[str, bool],
+    ) -> dict[str, ActiveRoom]:
+        """Skip or ride along (design step 4), and bring back (once).
+
+        A room that would ride along today — scheduled, presence or override,
+        within its deadband (it votes "off"), not already in the cycle — with
+        a ready model for this cycle type is LEFT OUT only when idle drift plus
+        leak over the expected run is predicted to bring it to target by
+        itself (``predictor.predict_reaches_target_alone``). Otherwise it
+        rides along exactly as today. The expected run is how long the calling
+        rooms still need (``predictor.others_remaining``), floored at what is
+        left of ``min_cycle_runtime_min``; the blower time adds the post-cycle
+        fan purge. With any calling room's rate unknown, or no outside reading
+        (step 6), nobody is left out.
+
+        A left-out room stays out while it keeps drifting. Once it is past its
+        delay, with ``LIVE_RATE_MIN_MINUTES`` of the engine's own readings of
+        it, it is brought back when ``predictor.should_bring_back`` says it is
+        drifting slower than predicted (or away) while still short of target.
+        A brought-back room is a cycle member, and members are never left out,
+        so it comes back at most once per cycle, across a restart too (the
+        membership is rebuilt from ``room_cycle_states``). A left-out room that
+        starts calling (past its deadband) joins by today's rules. After a
+        restart a left-out room is simply judged again.
+        """
+        cycle_type = _MODE_CYCLE_TYPE.get(mode)
+        running = self._state == CycleState.RUNNING
+        previous = self._left_out
+        if not running:
+            self._left_out = {}
+        if cycle_type is None:
+            return rooms
+        direction = "heat" if cycle_type is CycleType.HEAT else "cool"
+        now = datetime.now(UTC)
+        effective: dict[str, float] = {}
+        calling: dict[str, bool] = {}
+        for rid, ar in rooms.items():
+            avg = self._get_avg_temp(ar.room)
+            if avg is None:
+                continue
+            effective[rid] = avg + ar.room.temp_offset
+            vote, _suppressed = self._suppression_vote(
+                ar.room,
+                effective[rid],
+                ar.target_temp,
+                ar.source,
+                _effective_deadband(ar.room, tc.deadband, ar.deadband_override),
+                outside_temp,
+                tc,
+                bool(off_schedule_ok.get(rid)),
+            )
+            calling[rid] = vote == direction
+        candidates = [
+            rid
+            for rid in rooms
+            if rid in effective
+            and not calling[rid]
+            and rid not in self._active_rooms
+            and self._adaptive_model(rid, cycle_type) is not None
+        ]
+        # A left-out room that now calls, left the map or lost its model is no
+        # longer left out: it joins (or not) by today's rules.
+        self._left_out = {rid: lo for rid, lo in self._left_out.items() if rid in candidates}
+        if not candidates:
+            return rooms
+        run_min: float | None = None
+        if outside_temp is not None and any(rid not in self._left_out for rid in candidates):
+            run_min = await self._adaptive_run_min(
+                conn, cycle_type, tc, rooms, effective, calling, outside_temp
+            )
+        result = dict(rooms)
+        for rid in candidates:
+            ar = rooms[rid]
+            model = self._adaptive_model(rid, cycle_type)
+            assert model is not None  # candidates all have one
+            lo = self._left_out.get(rid)
+            if lo is not None:
+                if self._adaptive_bring_back_due(lo, ar, model, cycle_type, effective[rid], now):
+                    del self._left_out[rid]
+                    self._adaptive_brought_back.add(rid)
+                    await self._log_ride_along(ar, "brought_back", effective[rid])
+                else:
+                    del result[rid]
+                continue
+            if run_min is None:
+                continue
+            assert outside_temp is not None  # run_min is only computed with one
+            if predictor.predict_reaches_target_alone(
+                model,
+                corrected_temp=effective[rid],
+                target=ar.target_temp,
+                cycle_type=cycle_type,
+                run_min=run_min,
+                blower_min=run_min + self._post_cycle_fan_min(tc, cycle_type),
+                outside_gap=outside_temp - effective[rid],
+            ):
+                del result[rid]
+                self._left_out[rid] = _LeftOut(left_at=now, samples=[(now, effective[rid])])
+                if rid not in previous:
+                    await self._log_ride_along(ar, "left_out", effective[rid])
+        return result
+
+    async def _adaptive_run_min(
+        self,
+        conn: aiosqlite.Connection,
+        cycle_type: CycleType,
+        tc: ThermostatConfig,
+        rooms: dict[str, ActiveRoom],
+        effective: dict[str, float],
+        calling: dict[str, bool],
+        outside_temp: float,
+    ) -> float | None:
+        """Expected run length (min) for the skip-or-ride-along decision.
+
+        The longest time any calling room still needs — cycle members with an
+        open vent (live rates) plus rooms about to join with demand (learned
+        rates, delay included) — floored at the rest of the minimum runtime.
+        None when unknown: no calling room, a room with no reading, or a
+        calling room whose rate is unknown.
+        """
+        if any(rid not in effective for rid in rooms):
+            return None
+        estimates: list[tuple[float, float | None]] = []
+        elapsed = 0.0
+        if self._state == CycleState.RUNNING and self._cycle_log is not None:
+            members = await self._adaptive_estimates(
+                conn, cycle_type, await self._get_all_zone_vents(conn)
+            )
+            estimates = [est for rid, est in members.items() if rid in rooms]
+            elapsed = (datetime.now(UTC) - self._cycle_log.started_at).total_seconds() / 60.0
+        joining = [rid for rid in rooms if calling[rid] and rid not in self._active_rooms]
+        others = len(estimates) + len(joining) - 1
+        for rid in joining:
+            ar = rooms[rid]
+            estimates.append(
+                _calling_estimate(
+                    self._adaptive_model(rid, cycle_type),
+                    distance=predictor.distance_to_target(
+                        effective[rid], ar.target_temp, cycle_type
+                    ),
+                    other_open_vents=others,
+                    outside_gap=outside_temp - effective[rid],
+                    observed=None,
+                    span_min=0.0,
+                    minutes_open=0.0,
+                )
+            )
+        if not estimates:
+            return None
+        remaining = predictor.others_remaining(estimates)
+        if remaining is None:
+            return None
+        return max(remaining, tc.min_cycle_runtime_min - elapsed, 0.0)
+
+    def _adaptive_bring_back_due(
+        self,
+        lo: _LeftOut,
+        ar: ActiveRoom,
+        model: RoomThermalModel,
+        cycle_type: CycleType,
+        corrected_temp: float,
+        now: datetime,
+    ) -> bool:
+        """Whether a left-out room's prediction proved wrong (step 4, bring back).
+
+        Records this tick's reading first. Judged only while the room is still
+        short of target (one already there has nothing to catch up on), with
+        at least ``LIVE_RATE_MIN_MINUTES`` of readings, against the predicted
+        drift rate: idle drift plus leak (the blower runs for the whole cycle).
+        """
+        lo.samples.append((now, corrected_temp))
+        cutoff = now - timedelta(minutes=LIVE_RATE_WINDOW_MIN)
+        lo.samples = [p for p in lo.samples if p[0] >= cutoff]
+        if predictor.distance_to_target(corrected_temp, ar.target_temp, cycle_type) <= 0:
+            return False
+        slope, span = _slope_per_min(lo.samples)
+        if slope is None or span < LIVE_RATE_MIN_MINUTES:
+            return False
+        gap = self._adaptive_gap(corrected_temp)
+        predicted = cycle_type.sign * model.idle_drift.value(gap) / 60.0 + max(
+            model.leak.value(gap), 0.0
+        )
+        return predictor.should_bring_back(
+            model,
+            predicted_rate=predicted,
+            observed_rate=cycle_type.sign * slope,
+            minutes_since_start=(now - lo.left_at).total_seconds() / 60.0,
+        )
+
+    async def _log_ride_along(self, ar: ActiveRoom, kind: str, corrected_temp: float) -> None:
+        """Event-log line for a left-out or brought-back room."""
+        if kind == "left_out":
+            message = f"Left {ar.room.name} out of this cycle: predicted to drift to target"
+        else:
+            message = f"Brought {ar.room.name} back: drifting slower than predicted"
+        log.info("%s (effective=%.1f°F, target=%.1f°F)", message, corrected_temp, ar.target_temp)
+        if self._logger:
+            await self._logger.log(
+                "info",
+                "engine",
+                message,
+                {
+                    "thermostat": self.thermostat_entity_id,
+                    "room_id": ar.room.id,
+                    "room_name": ar.room.name,
+                    "effective_temp": corrected_temp,
+                    "target_temp": ar.target_temp,
+                    "outside_temp": self._adaptive_outside,
+                    "adaptive": kind,
+                },
+            )
+
+    async def _hold_reopen_room(
+        self, conn: aiosqlite.Connection, room_id: str, rcs: RoomCycleState, reason: str
+    ) -> None:
+        """Reopen one cycle room's vent for the minimum-runtime hold."""
+        vents = self._room_vents.get(room_id, [])
+        await self._vent.open_room_vents(vents)
+        rcs.vent_closed_at = None
+        await db.upsert_room_cycle_state(conn, rcs)
+        if self._cycle_log:
+            ts = datetime.now(UTC)
+            for v in vents:
+                try:
+                    await db.insert_cycle_vent_event(
+                        conn,
+                        self._cycle_log.id,
+                        ts,
+                        v.entity_id,
+                        room_id,
+                        "reopened_min_runtime_hold",
+                        reason,
+                    )
+                except Exception as exc:
+                    log.debug("Failed to record reopened_min_runtime_hold event: %s", exc)
+
+    async def _adaptive_floor_reopen(
+        self,
+        conn: aiosqlite.Connection,
+        cycle_type: CycleType,
+        stay_shut: list[str],
+        reopened: list[str],
+    ) -> list[str]:
+        """Reopen early-closed rooms the airflow floor needs during the hold (step 5).
+
+        Early-closed rooms stay shut during the minimum-runtime hold, unless
+        the floor needs open vents (never with a bypass damper): then they
+        reopen one at a time until it is met, the room expected to finish
+        furthest short of target first, then the one with the smallest learned
+        leak + carry-over (least likely to overshoot).
+        """
+        tc = await db.get_thermostat_config(conn, self.thermostat_entity_id)
+        all_zone_vents = await self._get_all_zone_vents(conn)
+        required = required_open_vents(tc, len(all_zone_vents))
+        if required <= 0:
+            return []
+        # The rooms reopened a moment ago count as open even if HA's cached
+        # cover state has not caught up yet.
+        just_opened = {v.entity_id for rid in reopened for v in self._room_vents.get(rid, [])}
+        open_count = sum(
+            1 for v in all_zone_vents if v.entity_id in just_opened or self._vent._is_open(v)
+        )
+        order = sorted(stay_shut, key=lambda rid: self._adaptive_floor_order(rid, cycle_type, tc))
+        out: list[str] = []
+        for rid in order:
+            if open_count >= required:
+                break
+            vents = self._room_vents.get(rid, [])
+            open_count += sum(1 for v in vents if not self._vent._is_open(v))
+            await self._hold_reopen_room(
+                conn,
+                rid,
+                self._room_cycle_states[rid],
+                "cycle satisfied — the airflow floor needs this early-closed vent",
+            )
+            self._adaptive_early_closed.discard(rid)
+            self._adaptive_opened_at[rid] = datetime.now(UTC)
+            out.append(rid)
+        return out
+
+    def _adaptive_floor_order(
+        self, room_id: str, cycle_type: CycleType, tc: ThermostatConfig
+    ) -> tuple[float, float, str]:
+        """Sort key for the floor's reopen order: furthest short first, then least leaky."""
+        ar = self._active_rooms[room_id]
+        rcs = self._room_cycle_states[room_id]
+        model = self._adaptive_model(room_id, cycle_type)
+        assert model is not None and rcs.vent_closed_at is not None  # stay_shut rooms only
+        avg = self._get_avg_temp(ar.room)
+        corrected = (avg if avg is not None else rcs.temp_at_end or rcs.target_temp) + (
+            ar.room.temp_offset
+        )
+        gap = self._adaptive_gap(corrected)
+        assert self._cycle_log is not None  # the hold only runs inside a cycle
+        now = datetime.now(UTC)
+        elapsed = (now - self._cycle_log.started_at).total_seconds() / 60.0
+        runtime_left = max(tc.min_cycle_runtime_min - elapsed, 0.0)
+        finish = predictor.expected_finish(
+            model,
+            corrected_temp=corrected,
+            cycle_type=cycle_type,
+            minutes_since_close=(now - rcs.vent_closed_at).total_seconds() / 60.0,
+            blower_min_left=runtime_left + self._post_cycle_fan_min(tc, cycle_type),
+            outside_gap=gap,
+        )
+        shortfall = predictor.distance_to_target(finish, rcs.target_temp, cycle_type)
+        leakiness = max(model.leak.value(gap), 0.0) + max(model.carry_over.value(gap), 0.0)
+        return (-shortfall, leakiness, room_id)
+
+    def _reset_adaptive_cycle_state(self) -> None:
+        """Forget the per-cycle adaptive bookkeeping (the cycle ended)."""
+        self._adaptive_margins = {}
+        self._adaptive_early_closed = set()
+        self._adaptive_end_reopened = set()
+        self._adaptive_opened_at = {}
+        self._left_out = {}
+        self._adaptive_brought_back = set()
+
+    async def _restore_adaptive_state(self, conn: aiosqlite.Connection, cycle_id: str) -> None:
+        """Rebuild the adaptive bookkeeping of a restored cycle from its vent events.
+
+        An early close is a ``closed_reached_target`` event whose reason starts
+        with ``ADAPTIVE_CLOSE_REASON``; the room still counts as early-closed if
+        that is its latest event and its vent is still closed. An
+        ``ADAPTIVE_END_REOPEN_ACTION`` event means the end-of-cycle check
+        already reopened the room (at most once per cycle). Left-out rooms are
+        not rebuilt: the next tick judges them again.
+        """
+        latest: dict[str, CycleVentEvent] = {}
+        for ev in await db.get_cycle_vent_events(conn, cycle_id):
+            if ev.room_id is None:
+                continue
+            latest[ev.room_id] = ev
+            if ev.action == ADAPTIVE_END_REOPEN_ACTION:
+                self._adaptive_end_reopened.add(ev.room_id)
+                self._adaptive_opened_at[ev.room_id] = ev.timestamp
+        for rid, ev in latest.items():
+            rcs = self._room_cycle_states.get(rid)
+            if (
+                rcs is not None
+                and rcs.vent_closed_at is not None
+                and ev.action == "closed_reached_target"
+                and (ev.reason or "").startswith(ADAPTIVE_CLOSE_REASON)
+            ):
+                self._adaptive_early_closed.add(rid)
 
 
 def _climate_temp_to_f(value: Any, unit: str) -> float | None:

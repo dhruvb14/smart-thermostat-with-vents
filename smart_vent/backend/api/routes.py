@@ -1500,6 +1500,14 @@ async def get_room_adaptive(request: web.Request) -> web.Response:
     outside = await _current_outside_temp(request, conn)
     room_temp = _current_room_temp(request, room)
     gap = outside - room_temp if outside is not None and room_temp is not None else None
+    cycle_types = {str(ct): _adaptive_cycle_type_body(models.get(ct), gap) for ct in CycleType}
+    # The early-close margin the engine is using for this room right now:
+    # only while a cycle of that type is running with the room adaptive in it.
+    engine = request.app["scheduler"].get_engine(room.thermostat_entity_id)
+    for ct in CycleType:
+        margin = engine.adaptive_margin(room.id, ct) if engine is not None else None
+        if margin is not None and cycle_types[str(ct)]["status"] == "adaptive":
+            cycle_types[str(ct)]["early_close_now_f"] = {"value": margin, "source": "learned"}
     return json_response(
         {
             "room_id": room.id,
@@ -1508,9 +1516,7 @@ async def get_room_adaptive(request: web.Request) -> web.Response:
             "outside_temp_f": outside,
             "room_temp_f": room_temp,
             "offset_warn_f": adaptive_constants.OFFSET_WARN_F,
-            "cycle_types": {
-                str(ct): _adaptive_cycle_type_body(models.get(ct), gap) for ct in CycleType
-            },
+            "cycle_types": cycle_types,
         }
     )
 
@@ -1578,7 +1584,8 @@ def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None)
         carry_over_f=fitted(model.carry_over),
         leak_f_per_min=fitted(model.leak),
         idle_drift_f_per_hour=fitted(model.idle_drift),
-        # Filled in by the engine integration (the live early-close amount).
+        # The live early-close amount: null here, filled in by
+        # get_room_adaptive from the engine while a cycle of this type runs.
         early_close_now_f={"value": None, "source": "learned"},
     )
     return body
