@@ -46,6 +46,9 @@ CARRY_OVER_WINDOW_MIN = 7.0
 # otherwise the fit falls back to the median.
 FIT_MIN_POINTS = 5
 FIT_MIN_R2 = 0.2
+# ...and only when the outside gaps span at least this many °F: a narrower
+# spread cannot pin down a slope, however many points there are.
+FIT_MIN_SPREAD_F = 5.0
 
 # Open rate is learned separately for 0, 1 and 2-or-more OTHER open vents.
 OTHER_VENT_BUCKETS = (0, 1, 2)

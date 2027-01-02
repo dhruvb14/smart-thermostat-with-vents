@@ -283,7 +283,7 @@ temperature a °F delta):
 | `BRING_BACK_MIN_FRACTION` | 0.5 | A left-out room moving slower than this fraction of prediction is brought back (once per cycle) |
 | `DENSE_SAMPLE_INTERVAL_MIN` / `DENSE_SAMPLE_TAIL_MIN` / `SPARSE_SAMPLE_INTERVAL_MIN` | 1 / 20 / 5 | Recorder cadence |
 | `CARRY_OVER_WINDOW_MIN` | 7.0 | Carry-over window after a close; leak is measured after it |
-| `FIT_MIN_POINTS` / `FIT_MIN_R2` | 5 / 0.2 | Below either, a fit falls back to the median |
+| `FIT_MIN_POINTS` / `FIT_MIN_R2` / `FIT_MIN_SPREAD_F` | 5 / 0.2 / 5°F | Below any of them (points, R², spread of outside gaps), a fit falls back to the median |
 | `OTHER_VENT_BUCKETS` | (0, 1, 2) | Open rate per 0 / 1 / 2+ other open vents |
 | `OFFSET_WARN_F` | 2.0 | Rooms page warns when abs(`temp_offset`) exceeds this (frontend mirror in `adaptive.ts`) |
 

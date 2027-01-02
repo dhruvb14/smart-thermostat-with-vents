@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from backend.adaptive.constants import FIT_MIN_POINTS
-from backend.adaptive.fit import FIT_MIN_SPREAD_F, fit_linear, ols
+from backend.adaptive.constants import FIT_MIN_POINTS, FIT_MIN_SPREAD_F
+from backend.adaptive.fit import fit_linear, ols
 
 
 class TestOls:

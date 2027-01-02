@@ -18,13 +18,8 @@ from __future__ import annotations
 import statistics
 from collections.abc import Sequence
 
-from .constants import FIT_MIN_POINTS, FIT_MIN_R2
+from .constants import FIT_MIN_POINTS, FIT_MIN_R2, FIT_MIN_SPREAD_F
 from .thermal import Fitted
-
-# The design's third fallback condition: "the outside spread is under 5°F". A
-# narrower spread of gaps cannot pin down a slope, however many points there
-# are. (Kept here rather than in constants.py, which this package does not own.)
-FIT_MIN_SPREAD_F = 5.0
 
 
 def ols(xs: Sequence[float], ys: Sequence[float]) -> tuple[float, float, float] | None:
