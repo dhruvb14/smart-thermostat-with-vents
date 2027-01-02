@@ -144,7 +144,7 @@ class TestRejected:
         assert exc.value.status == 403
         assert (
             f"CSRF check failed: Origin {origin} matches neither Host "
-            f"{client.host}:{client.port} nor plenum_external_url ({PUBLIC})"
+            f"{client.host}:{client.port} nor the origin of plenum_external_url"
         ) in caplog.text
 
     @pytest.mark.parametrize("url", [None, "", "   ", "plenum.example.com"])
