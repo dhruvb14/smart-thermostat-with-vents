@@ -24,12 +24,15 @@
 
 // "room-sensors": a room's temperature-sensor list changed, so the
 // misconfigured-sensor banner (#782) rechecks at once instead of at its next poll.
-export type StateChange = "vacation-mode" | "eco-suspend" | "room-sensors";
+// "update-check": the update banner was dismissed or Settings checked again (#828),
+// so the banner and the Settings Version card show the same answer.
+export type StateChange = "vacation-mode" | "eco-suspend" | "room-sensors" | "update-check";
 
 const EVENT_NAMES: Record<StateChange, string> = {
   "vacation-mode": "plenum-vacation-mode-changed",
   "eco-suspend": "plenum-eco-suspend-changed",
   "room-sensors": "plenum-room-sensors-changed",
+  "update-check": "plenum-update-check-changed",
 };
 
 export function notifyStateChanged(change: StateChange): void {

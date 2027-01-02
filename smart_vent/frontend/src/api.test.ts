@@ -350,6 +350,27 @@ describe("API Client", () => {
     expect(fetch).toHaveBeenCalledWith("/api/system/status", expect.anything());
   });
 
+  it("getUpdateCheck uses the cached answer by default (#828)", async () => {
+    mockJsonResponse({ status: "ok" });
+    await api.getUpdateCheck();
+    expect(fetch).toHaveBeenCalledWith("/api/system/update-check", expect.anything());
+  });
+
+  it("getUpdateCheck(true) asks GitHub again (#828)", async () => {
+    mockJsonResponse({ status: "ok" });
+    await api.getUpdateCheck(true);
+    expect(fetch).toHaveBeenCalledWith("/api/system/update-check?refresh=true", expect.anything());
+  });
+
+  it("dismissUpdate posts the dismissed version (#828)", async () => {
+    mockJsonResponse({ dismissed: true });
+    await api.dismissUpdate("0.46.0");
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/system/update-check/dismiss",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ version: "0.46.0" }) })
+    );
+  });
+
   it("setSystemEnabled toggles system", async () => {
     mockJsonResponse({ enabled: false });
     await api.setSystemEnabled(false);

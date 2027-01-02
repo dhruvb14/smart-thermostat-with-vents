@@ -95,6 +95,7 @@ Feature-by-feature guides live in [`docs/`](./docs/README.md):
 - [Metrics & analytics](./docs/metrics.md) — heating/cooling charts, outside-temp correlation, CSV export
 - [Time zones](./docs/time-zones.md) — every time is shown and entered in the house's zone
 - [Backup & restore](./docs/backup-restore.md)
+- [Version and update check](./docs/version-and-updates.md) — see the running version in the UI, API and MCP, and get a banner when a newer one is out
 - [Authentication & trust model](./docs/auth.md) — ingress vs. direct-port trust, HA login, OIDC single sign-on, MCP token scopes
 - [HTTPS](./docs/https.md) — serve the web UI and MCP ports with Home Assistant's Let's Encrypt certificate
 - [MCP server](./docs/mcp.md) — Claude-callable tools

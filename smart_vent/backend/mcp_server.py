@@ -32,6 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from . import db
 from .main import _migrate_db_filename
 from .mcp_tools import ha_entities, rooms, schedules, status, thermostats
+from .version import RUNNING_VERSION
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DB_PATH = os.path.join(DATA_DIR, "app.db")
@@ -48,7 +49,7 @@ def build_server(conn: aiosqlite.Connection) -> MCPServer:
     # from its type hints. The low-level Server has no `.tool()` and raised
     # AttributeError at startup, killing the whole MCP integration before it
     # served a request. (Issue #282)
-    mcp = MCPServer("plenum")
+    mcp = MCPServer("plenum", version=RUNNING_VERSION)
     for module in (rooms, schedules, thermostats, status, ha_entities):
         module.register(mcp, conn)
     return mcp

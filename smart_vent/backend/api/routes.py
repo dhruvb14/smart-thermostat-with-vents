@@ -35,6 +35,7 @@ from .. import (
     tls,
     tz,
     vent_leaks,
+    version,
 )
 from ..adaptive import constants as adaptive_constants
 from ..adaptive.thermal import CycleType, Fitted, RoomThermalModel
@@ -4816,8 +4817,73 @@ async def system_status(request: web.Request) -> web.Response:
             # Read-only reflection of the deployment `require_auth` option (#373)
             # so the UI can show whether the direct-port/MCP boundary is on.
             "require_auth": bool(request.app.get("require_auth")),
+            "version": request.app["version"],
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Update check (Issue #828)
+# ---------------------------------------------------------------------------
+
+UPDATE_DISMISSED_KEY = "update_dismissed_version"
+UPDATE_DISMISS_INVALID = "version must be a Plenum version such as 0.46.0 or 0.46.0-beta.3"
+
+
+async def _update_check_response(request: web.Request, result: dict[str, Any]) -> web.Response:
+    conn = await get_conn(request)
+    dismissed_version = await db.get_system_setting(conn, UPDATE_DISMISSED_KEY, "") or None
+    latest = result["latest_version"]
+    # Dismissed while no newer version than the dismissed one exists, so a
+    # later release brings the banner back.
+    dismissed = (
+        latest is not None
+        and dismissed_version is not None
+        and not version.is_newer(latest, dismissed_version)
+    )
+    return json_response({**result, "dismissed_version": dismissed_version, "dismissed": dismissed})
+
+
+@docs(tags=["system"], summary="Check GitHub for a newer Plenum version")
+@query_params(
+    [
+        {
+            "name": "refresh",
+            "schema": {"type": "boolean"},
+            "description": "Skip the cached result (kept 6 h, or 15 min after a failed check) and ask GitHub now.",
+        }
+    ]
+)
+@response_schema(schemas.UpdateCheckSchema)
+@routes.get("/api/system/update-check")
+async def update_check(request: web.Request) -> web.Response:
+    """Compare the running version with the channel's config.yaml on GitHub.
+
+    Reaches GitHub only when called, never on a timer. ``status`` is ``ok``,
+    ``unavailable`` (GitHub unreachable or the file unreadable, logged
+    server-side) or ``not_applicable`` (a dev or CI build)."""
+    refresh = request.rel_url.query.get("refresh", "").lower() in ("1", "true", "yes")
+    result = await request.app["update_checker"].check(refresh=refresh)
+    return await _update_check_response(request, result)
+
+
+@docs(tags=["system"], summary="Dismiss the update-available banner for a version")
+@request_schema(schemas.UpdateDismissSchema)
+@response_schema(schemas.UpdateCheckSchema)
+@routes.post("/api/system/update-check/dismiss")
+async def dismiss_update(request: web.Request) -> web.Response:
+    """Hide the banner until a version newer than ``version`` is published."""
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return error("Invalid JSON body")
+    value = body.get("version") if isinstance(body, dict) else None
+    if not isinstance(value, str) or version.parse_semver(value) is None:
+        return error(UPDATE_DISMISS_INVALID)
+    conn = await get_conn(request)
+    await db.set_system_setting(conn, UPDATE_DISMISSED_KEY, value)
+    result = await request.app["update_checker"].check()
+    return await _update_check_response(request, result)
 
 
 @docs(tags=["system"], summary="Enable or disable the system")

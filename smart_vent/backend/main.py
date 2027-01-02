@@ -27,7 +27,7 @@ from aiohttp import web
 from aiohttp.typedefs import Handler
 from dotenv import load_dotenv
 
-from . import auth, db, oidc, scopes, session, tls, tz
+from . import auth, db, oidc, scopes, session, tls, tz, version
 from .api.openapi import setup_openapi
 from .api.routes import routes
 from .api.ws_handler import WSManager
@@ -372,6 +372,9 @@ def build_app(
     app["ws_manager"] = ws_manager
     app["event_logger"] = event_logger
     app["db_path"] = db_path
+    # The running version and the on-request GitHub update check (Issue #828).
+    app["version"] = version.RUNNING_VERSION
+    app["update_checker"] = version.UpdateChecker(app["version"])
     # MQTT bridge holder (#519). The bridge is created only after the REST site
     # is listening (it dispatches over loopback), which is after the app has
     # started — and aiohttp deprecates assigning app keys post-start. A mutable

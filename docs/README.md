@@ -23,6 +23,7 @@ High-level guide to what Plenum does and how the pieces fit together. For instal
 - [Metrics & analytics](./metrics.md) — `/metrics` page charts, outside-temperature correlation, CSV export, live HA sensor endpoint
 - [Time zones](./time-zones.md) — every time is shown and entered in the house's zone; DST rules; the API's unchanged input semantics
 - [Backup & restore](./backup-restore.md) — download/upload the SQLite database
+- [Version and update check](./version-and-updates.md) — the running version in Settings, the API and MCP; the on-request GitHub check and the dismissable update banner
 - [Authentication & the trust model](./auth.md) — ingress trust, login on the direct ports, MCP bearer tokens, OIDC single sign-on
 - [HTTPS](./https.md) — serve the web UI and MCP ports over HTTPS with Home Assistant's Let's Encrypt certificate (or any other), with a 5-minute confirm-or-roll-back trial
 - [MCP server](./mcp.md) — Claude-callable tools over the add-on
