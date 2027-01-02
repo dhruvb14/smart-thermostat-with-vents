@@ -12,8 +12,9 @@ import {
 
 /**
  * Adaptive vent control (Issue #808): the room's switch and its read-only
- * "Thresholds in use" table, the large-offset warning, and the thermostat's
- * master switch turned on.
+ * "Thresholds in use" table, the line saying why idle drift is still the
+ * default (Issue #838), the large-offset warning, and the thermostat's master
+ * switch turned on.
  *
  * The E2E stack never learns anything (it would take a week of cycles), and
  * both switches are off by default, so every state here comes from GET
