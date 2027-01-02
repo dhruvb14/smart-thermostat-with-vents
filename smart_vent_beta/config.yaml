@@ -1,6 +1,6 @@
 name: "Plenum (Beta)"
 description: "BETA channel — tracks the tip of main and may be unstable. Runs fully isolated from stable Plenum (its own database and its own host ports). Currently exercising the auth refactor (#373)."
-version: "0.46.0-beta.5"
+version: "0.46.0-beta.4"
 slug: "plenum_beta"
 image: "ghcr.io/dhruvb14/plenum-beta"
 url: "https://github.com/dhruvb14/smart-thermostat-with-vents"
@@ -59,7 +59,10 @@ options:
   #   oidc_allowed_users_glob: glob over email/username allowed in ("*" = anyone)
   #   oidc_provider_name: label for the button, e.g. "Authelia" or "Google"
   #   plenum_external_url: public base URL of the web UI; the OIDC redirect URI is
-  #     <plenum_external_url>/api/auth/oidc/callback — register that at your IdP
+  #     <plenum_external_url>/api/auth/oidc/callback — register that at your IdP.
+  #     Not only for OIDC: requests whose browser Origin is exactly this URL's
+  #     origin (scheme, host, port) pass the same-site check, so live updates,
+  #     logins and saves work behind a reverse proxy that rewrites Host (#827)
   oidc_configuration_url: ""
   oidc_client_id: ""
   oidc_client_secret: ""

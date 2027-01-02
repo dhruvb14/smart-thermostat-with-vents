@@ -58,7 +58,7 @@ is enforced by `smart_vent/backend/tests/test_addon_config.py`.
 | `oidc_scopes` | str | `"openid email profile"` | `OIDC_SCOPES` | Must include `openid` |
 | `oidc_allowed_users_glob` | str | `"*"` | `OIDC_ALLOWED_USERS_GLOB` | Glob over email/username; `"*"` = anyone the IdP authenticates |
 | `oidc_provider_name` | str | `""` | `OIDC_PROVIDER_NAME` | Label for the sign-in button, e.g. "Authelia"; falls back to `"SSO"` in `oidc.py` when blank |
-| `plenum_external_url` | str | `""` | `PLENUM_EXTERNAL_URL` | Public base URL; redirect URI is `<plenum_external_url>/api/auth/oidc/callback` |
+| `plenum_external_url` | str | `""` | `PLENUM_EXTERNAL_URL` | Public base URL; redirect URI is `<plenum_external_url>/api/auth/oidc/callback`. Also, without OIDC, its exact origin passes the CSRF `Origin` check (`main.external_origin`, parsed once in `build_app`), so `/ws` works behind a Host-rewriting proxy (#827) |
 | `mqtt_host` | str | `""` | `MQTT_HOST` | MQTT bridge (#519), **shipped**, all-optional. Blank + Supervisor → broker auto-discovered via `services: mqtt:want`; blank + no Supervisor → bridge stays unconfigured (`MqttConfig.configured` is False). |
 | `mqtt_port` | int | `1883` | `MQTT_PORT` | |
 | `mqtt_user` | str | `""` | `MQTT_USER` | |

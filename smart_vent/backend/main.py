@@ -21,6 +21,7 @@ import ssl
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -137,6 +138,37 @@ async def security_headers_middleware(request: web.Request, handler: Handler) ->
     return response
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def external_origin(url: str) -> str | None:
+    """The browser origin of ``plenum_external_url``, or None (Issue #827).
+
+    Returns ``scheme://host[:port]`` exactly as a browser serialises it in an
+    ``Origin`` header: scheme and host lower-cased, the default port (80 for
+    http, 443 for https) dropped, and the path, query, fragment and any
+    user:password part ignored. Anything else (empty, no http/https scheme, no
+    host, a bad port) gives None, which keeps the CSRF check as it was before.
+    """
+    url = url.strip()
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = parts.hostname  # already lower-cased, brackets stripped
+    if scheme not in _DEFAULT_PORTS or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    if port is None or port == _DEFAULT_PORTS[scheme]:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
 @web.middleware
 async def csrf_middleware(request: web.Request, handler: Handler) -> web.StreamResponse:
     """Add standard CSRF protection to state-changing endpoints (CWE-352).
@@ -146,7 +178,11 @@ async def csrf_middleware(request: web.Request, handler: Handler) -> web.StreamR
     1. Present the per-process internal token (the in-process MCP loopback), or
     2. Carry a custom request header a cross-origin browser cannot set without a
        (failing) CORS preflight, or
-    3. Have an Origin header that matches the Host header.
+    3. Have an Origin header that matches the Host header, or
+    4. Have an Origin header that exactly equals the origin of
+       ``plenum_external_url`` (Issue #827): a reverse proxy that rewrites
+       ``Host`` leaves the browser's Origin naming the public address, which
+       the operator declared there. Exact match only, no wildcards.
 
     SECURITY BOUNDARY — READ BEFORE REUSING THESE HEADERS. The exempt request
     headers below are a *CSRF* signal only: they establish "a cross-origin
@@ -179,9 +215,28 @@ async def csrf_middleware(request: web.Request, handler: Handler) -> web.StreamR
         origin = request.headers.get("Origin")
         host = request.host
         if origin:
-            # Relaxed match: allow http://host or https://host
-            if origin not in (f"http://{host}", f"https://{host}"):
-                log.warning("CSRF check failed: Origin %s does not match Host %s", origin, host)
+            # Relaxed match: allow http://host or https://host, or the exact
+            # origin of plenum_external_url (parsed once in build_app). Still a
+            # CSRF signal only — see the SECURITY BOUNDARY note above.
+            trusted = request.app.get("external_origin")
+            if origin not in (f"http://{host}", f"https://{host}") and origin != trusted:
+                if trusted:
+                    # The configured origin is not logged (see build_app).
+                    log.warning(
+                        "CSRF check failed: Origin %s matches neither Host %s nor "
+                        "the origin of plenum_external_url",
+                        origin,
+                        host,
+                    )
+                else:
+                    log.warning(
+                        "CSRF check failed: Origin %s does not match Host %s. If you "
+                        "open Plenum at %s through a reverse proxy, set "
+                        "plenum_external_url to that address",
+                        origin,
+                        host,
+                        origin,
+                    )
                 raise web.HTTPForbidden(text="CSRF check failed")
         elif request.headers.get("Upgrade") == "websocket":
             # WebSockets are particularly vulnerable to hijacking; require an Origin.
@@ -316,6 +371,21 @@ def build_app(
     # 127.0.0.1 REST calls satisfy CSRF without a guessable marker. Regenerated
     # each boot; never persisted, never leaves the process.
     app["internal_token"] = secrets.token_urlsafe(32)
+    # The operator's declared public origin, also accepted by the CSRF Origin
+    # check so the UI works behind a proxy that rewrites Host (Issue #827).
+    # Parsed once here; the middleware reads it off the app per request.
+    raw_external = os.environ.get("PLENUM_EXTERNAL_URL", "").strip()
+    trusted_origin = external_origin(raw_external)
+    app["external_origin"] = trusted_origin
+    if trusted_origin:
+        # The origin itself is not logged: CodeQL treats any value parsed from
+        # this URL as possibly carrying credentials (user:password@host).
+        log.info("plenum_external_url is set: requests from its origin are accepted as same-site")
+    elif raw_external:
+        log.warning(
+            "plenum_external_url is not an http:// or https:// URL with a host, so "
+            "it is not used for the same-site (CSRF) check"
+        )
     # Supervisor's address on the hassio network, resolved once at boot. Used by
     # auth.is_ingress_request to distinguish trusted ingress traffic from
     # direct-port callers (Issue #373). None when there is no Supervisor (local
