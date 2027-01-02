@@ -190,6 +190,44 @@ async def test_a_ready_value_with_no_observations_is_the_default(client: TestCli
     assert heat["open_rate_f_per_min"]["2"] == {"value": 0.0, "source": "default"}
 
 
+@pytest.mark.asyncio
+async def test_a_learned_open_rate_of_zero_or_less_is_shown_as_the_default(
+    client: TestClient,
+) -> None:
+    """Issue #836: the engine treats it as not learned yet, so the page says so."""
+    room_id = await _room(client)
+    conn = client.app["scheduler"]._db_conn
+    base = _ready_cool(room_id)
+    rates = {
+        0: Fitted(median=0.176, points=12),
+        1: Fitted(median=0.0, points=3),  # real points, rate 0
+        2: Fitted(median=-0.01, points=2),  # real points, moving away
+    }
+    await db.upsert_room_thermal_model(
+        conn,
+        RoomThermalModel(
+            room_id=room_id,
+            cycle_type=CycleType.COOL,
+            delay_min=base.delay_min,
+            open_rate=rates,
+            carry_over=base.carry_over,
+            leak=base.leak,
+            idle_drift=base.idle_drift,
+            cycles_used=base.cycles_used,
+            days_used=base.days_used,
+            ready=True,
+        ),
+    )
+    cool = (await _get(client, room_id))["cycle_types"]["cool"]
+    assert cool["open_rate_f_per_min"] == {
+        "0": {"value": 0.176, "source": "learned"},
+        "1": {"value": 0.0, "source": "default"},
+        "2": {"value": -0.01, "source": "default"},
+    }
+    # Only the open rate is affected: a negative learned leak stays learned.
+    assert cool["leak_f_per_min"] == {"value": -0.06, "source": "learned"}
+
+
 async def _with_readings(
     client: TestClient, fake_ha: FakeHomeAssistant, tick: Any, *, offset: float
 ) -> str:

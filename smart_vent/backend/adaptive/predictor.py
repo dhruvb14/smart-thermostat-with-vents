@@ -29,7 +29,8 @@ Where each function is used (the design's "How it uses them"):
 
 1. Close early: ``early_close_margin`` + ``should_close_early``, with
    ``others_remaining`` giving the minutes the other open rooms still need.
-2. Correct live: ``live_rate`` and ``minutes_to_target``.
+2. Correct live: ``live_rate`` and ``minutes_to_target``. A room with no
+   positive learned open rate counts as not learned yet (Issue #836).
 3. Check before the cycle ends: ``expected_finish`` + ``end_check_short``.
 4. Skip or ride along: ``predict_reaches_target_alone``, and
    ``should_bring_back`` for a left-out room that isn't drifting as predicted.
@@ -48,6 +49,7 @@ from .constants import (
     END_CHECK_SHORT_F,
     LIVE_RATE_CLAMP,
     LIVE_RATE_MIN_MINUTES,
+    LIVE_RATE_UNLEARNED_FLOOR,
 )
 from .thermal import CycleType, RoomThermalModel
 
@@ -58,24 +60,39 @@ def distance_to_target(corrected_temp: float, target: float, cycle_type: CycleTy
 
 
 def live_rate(
-    model: RoomThermalModel,
+    model: RoomThermalModel | None,
     *,
     other_open_vents: int,
     outside_gap: float | None,
     observed_rate: float | None,
     minutes_open: float,
-) -> float:
+) -> float | None:
     """The open rate (°F/min toward target) to predict with right now (step 2).
 
-    The learned rate for this many other open vents until the vent has been
-    open ``LIVE_RATE_MIN_MINUTES``; after that the rate measured in this cycle,
-    clamped to ``LIVE_RATE_CLAMP`` × the learned rate so one sensor step can't
-    swing the estimate. With no usable learned rate (<= 0) there is nothing to
-    clamp against, so the observed rate is used as is, floored at 0.
+    With a positive learned rate for this many other open vents: that rate
+    until the vent has been open ``LIVE_RATE_MIN_MINUTES``, then the rate
+    measured in this cycle, clamped to ``LIVE_RATE_CLAMP`` × the learned rate
+    so one sensor step can't swing the estimate.
+
+    With no positive learned rate (no model, an empty bucket, or a learned
+    rate of 0 or less, Issue #836) the room counts as not learned yet: the
+    observed rate once the vent has been open ``LIVE_RATE_MIN_MINUTES`` and
+    only if it is at least ``LIVE_RATE_UNLEARNED_FLOOR``, else None (unknown).
+    Unknown is the conservative side: other rooms then close later, never
+    earlier. A learned 0 is usually a few readings where the sensor did not
+    move, and there is nothing to clamp a near-zero observation against, so
+    trusting either would make the room look like it needs hours and push
+    every other room's early close to the cap.
     """
-    model_rate = model.open_rate_for(other_open_vents, outside_gap)
+    model_rate = 0.0 if model is None else model.open_rate_for(other_open_vents, outside_gap)
     if model_rate <= 0:
-        return max(observed_rate or 0.0, 0.0)
+        if (
+            observed_rate is None
+            or minutes_open < LIVE_RATE_MIN_MINUTES
+            or observed_rate < LIVE_RATE_UNLEARNED_FLOOR
+        ):
+            return None
+        return observed_rate
     if observed_rate is None or minutes_open < LIVE_RATE_MIN_MINUTES:
         return model_rate
     low, high = LIVE_RATE_CLAMP

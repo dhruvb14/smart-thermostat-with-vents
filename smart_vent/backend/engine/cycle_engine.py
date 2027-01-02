@@ -24,7 +24,7 @@ import aiosqlite
 
 from .. import db, eco
 from ..adaptive import predictor
-from ..adaptive.constants import LIVE_RATE_MIN_MINUTES, OTHER_VENT_BUCKETS
+from ..adaptive.constants import LIVE_RATE_MIN_MINUTES
 from ..adaptive.thermal import CycleType, RoomThermalModel
 from ..event_logger import EventLogger
 from ..ha_client import HAClient
@@ -222,28 +222,25 @@ def _calling_estimate(
 ) -> tuple[float, float | None]:
     """``(distance, rate)`` of one calling room for ``predictor.others_remaining``.
 
-    A room with a learned rate for this many other open vents uses
-    ``predictor.live_rate`` (learned until ``LIVE_RATE_MIN_MINUTES`` of samples,
-    then the clamped observed rate), and the part of its delay still to come is
-    folded into the distance (``rate × delay_left``) so the minutes include it.
-    A room without one (no model, or an empty bucket, ``points == 0``) counts
-    with its observed rate once it has ``LIVE_RATE_MIN_MINUTES`` of samples,
+    The rate is ``predictor.live_rate``. A room with a positive learned rate
+    for this many other open vents uses it until ``LIVE_RATE_MIN_MINUTES`` of
+    samples, then the clamped observed rate, and the part of its delay still to
+    come is folded into the distance (``rate × delay_left``) so the minutes
+    include it. A room without one (no model, an empty bucket, or a learned
+    rate of 0 or less, Issue #836) counts with its observed rate once it has
+    ``LIVE_RATE_MIN_MINUTES`` of samples and it clears the unlearned floor,
     else as unknown (None) — never as 0.
     """
-    bucket = min(max(other_open_vents, 0), max(OTHER_VENT_BUCKETS))
-    rate: float | None
-    if model is not None and model.open_rate[bucket].points > 0:
-        rate = predictor.live_rate(
-            model,
-            other_open_vents=other_open_vents,
-            outside_gap=outside_gap,
-            observed_rate=observed,
-            minutes_open=span_min,
-        )
+    rate = predictor.live_rate(
+        model,
+        other_open_vents=other_open_vents,
+        outside_gap=outside_gap,
+        observed_rate=observed,
+        minutes_open=span_min,
+    )
+    delay_left = 0.0
+    if model is not None and model.open_rate_for(other_open_vents, outside_gap) > 0:
         delay_left = max(model.delay_min - minutes_open, 0.0)
-    else:
-        rate = observed if observed is not None and span_min >= LIVE_RATE_MIN_MINUTES else None
-        delay_left = 0.0
     if rate is not None and rate > 0 and distance > 0:
         distance += rate * delay_left
     return distance, rate

@@ -1577,10 +1577,19 @@ def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None)
             early_close_now_f=default(0.0),
         )
         return body
+
+    def open_rate(f: Fitted) -> dict[str, Any]:
+        # The engine treats an open rate of 0 or less as not learned yet
+        # (predictor.live_rate, Issue #836), so it is shown as the default.
+        entry = fitted(f)
+        if entry["value"] <= 0:
+            entry["source"] = "default"
+        return entry
+
     body.update(
         delay_min={"value": model.delay_min, "source": "learned"},
         open_rate_f_per_min={
-            str(b): fitted(model.open_rate[b]) for b in adaptive_constants.OTHER_VENT_BUCKETS
+            str(b): open_rate(model.open_rate[b]) for b in adaptive_constants.OTHER_VENT_BUCKETS
         },
         carry_over_f=fitted(model.carry_over),
         leak_f_per_min=fitted(model.leak),

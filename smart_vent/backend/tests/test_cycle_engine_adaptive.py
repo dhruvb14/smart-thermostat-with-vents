@@ -16,12 +16,14 @@ Every temperature is °F (corrected = average + temp_offset); nothing converts.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import aiosqlite
 import pytest
 
 from backend import db
+from backend.adaptive import predictor
 from backend.adaptive.thermal import CycleType, Fitted, RoomThermalModel
 from backend.engine.cycle_engine import (
     ADAPTIVE_BRING_BACK_ACTION,
@@ -267,6 +269,67 @@ class TestCallingEstimate:
             span_min=4.0,
             minutes_open=10.0,
         ) == (2.0, 0.25)
+
+    def test_a_learned_zero_rate_is_not_learned_yet(self) -> None:
+        """Issue #836: a 2+ bucket that learned 0 from real points.
+
+        Before, a 0.01°F/min reading after 4 min was used unclamped: 2°F / 0.01
+        = 200 minutes for the other rooms to cover in leak, so their early
+        close hit the 3°F cap. Now it is unknown, like an empty bucket, and
+        the learned delay is not folded in.
+        """
+        m = _model("r", delay=5.0, rate=0.0, rate_points=4)
+        kwargs: dict[str, Any] = {"distance": 2.0, "other_open_vents": 2, "outside_gap": None}
+        assert _calling_estimate(m, **kwargs, observed=None, span_min=0.0, minutes_open=0.0) == (
+            2.0,
+            None,
+        )
+        assert _calling_estimate(m, **kwargs, observed=0.01, span_min=6.0, minutes_open=6.0) == (
+            2.0,
+            None,
+        )
+        # Exactly the floor (0.02°F/min) counts: 2 / 0.02 = 100 minutes.
+        assert _calling_estimate(m, **kwargs, observed=0.02, span_min=4.0, minutes_open=4.0) == (
+            2.0,
+            0.02,
+        )
+        # A real observed rate still counts, with no delay added.
+        assert _calling_estimate(m, **kwargs, observed=0.1, span_min=4.0, minutes_open=4.0) == (
+            2.0,
+            0.1,
+        )
+
+    def test_a_learned_zero_rate_leaves_the_others_remaining_unknown(self) -> None:
+        """So the other open rooms use 0 remaining minutes: carry-over only."""
+        slow = _model("slow", rate=0.0, rate_points=4)
+        fast = _model("fast", rate=0.2)
+        rooms = [
+            _calling_estimate(
+                slow,
+                distance=2.0,
+                other_open_vents=2,
+                outside_gap=None,
+                observed=0.01,
+                span_min=6.0,
+                minutes_open=6.0,
+            ),
+            _calling_estimate(
+                fast,
+                distance=1.0,
+                other_open_vents=2,
+                outside_gap=None,
+                observed=None,
+                span_min=0.0,
+                minutes_open=10.0,
+            ),
+        ]
+        remaining = predictor.others_remaining(rooms)
+        assert remaining is None
+        margin = predictor.early_close_margin(
+            fast, others_remaining_min=remaining, post_cycle_fan_min=0.0, outside_gap=None
+        )
+        # Carry-over 0.5 alone, far under the 3°F cap the old path reached.
+        assert margin == pytest.approx(0.5)
 
     def test_no_model_and_no_samples_is_unknown(self) -> None:
         assert _calling_estimate(
