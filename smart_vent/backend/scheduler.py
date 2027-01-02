@@ -28,6 +28,7 @@ from .adaptive.recorder import RECORD_JOB_INTERVAL_S, ThermalRecorder
 from .engine import room_manager
 from .engine.cycle_engine import CycleEngine
 from .engine.vent_controller import VentController
+from .error_text import error_details
 from .event_logger import EventLogger
 from .ha_client import HAClient
 from .models import PresenceHoldoverState, ThermostatConfig
@@ -1494,12 +1495,14 @@ class Scheduler:
                     exc,
                 )
                 if self._event_logger:
+                    details = error_details(exc)
                     try:
                         await self._event_logger.log(
                             "error",
                             "engine",
-                            f"Tick failed for {tid} after {_TICK_MAX_ATTEMPTS} attempts: {exc}",
-                            {"thermostat": tid, "error": str(exc), "attempts": _TICK_MAX_ATTEMPTS},
+                            f"Tick failed for {tid} after {_TICK_MAX_ATTEMPTS} attempts: "
+                            f"{details['error']}",
+                            {"thermostat": tid, **details, "attempts": _TICK_MAX_ATTEMPTS},
                         )
                     except Exception:
                         log.exception("Failed to write tick error to event logger for %s", tid)

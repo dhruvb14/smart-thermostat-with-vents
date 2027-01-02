@@ -47,4 +47,4 @@ The warning points at the hardware. To have Plenum allow for a leak it cannot fi
 
 ## What happens on failure
 
-If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room.
+If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room. The event always says why: the error's own text, or, when the error has none, a stand-in such as `timed out with no answer`. Its details carry `error` and `error_type` (for example `TimeoutError`). When Home Assistant takes longer than 10 s to answer a vent command (a cloud vent's API is often the slow part), the reason reads `Home Assistant did not answer within 10 s`.

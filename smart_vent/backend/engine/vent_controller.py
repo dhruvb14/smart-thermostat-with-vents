@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 import aiosqlite
 
 from .. import db
+from ..error_text import error_details
 from ..event_logger import EventLogger
 from ..ha_client import HAClient
 from ..models import RoomCycleState, RoomVent, ThermostatConfig
@@ -91,23 +92,26 @@ class VentController:
         moves on to the next vent. Misconfigured control_method on a single
         vent must not stall the zone.
         """
+        details = error_details(exc)
         log.error(
-            "Vent %s %s failed (method=%s): %s",
+            "Vent %s %s failed (method=%s): %s (%s)",
             vent.entity_id,
             direction,
             vent.control_method,
-            exc,
+            details["error"],
+            details["error_type"],
         )
         if self._logger:
             await self._logger.log(
                 "error",
                 "engine",
-                f"Failed to {direction} vent {vent.entity_id} using {vent.control_method}: {exc}",
+                f"Failed to {direction} vent {vent.entity_id} using "
+                f"{vent.control_method}: {details['error']}",
                 {
                     "entity_id": vent.entity_id,
                     "control_method": vent.control_method,
                     "direction": direction,
-                    "error": str(exc),
+                    **details,
                 },
             )
 
