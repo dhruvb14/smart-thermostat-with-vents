@@ -171,6 +171,7 @@ async def test_one_type_ready_shows_learned_values_at_the_median_without_reading
     assert cool["carry_over_f"] == {"value": 0.6, "source": "learned"}
     assert cool["leak_f_per_min"] == {"value": -0.06, "source": "learned"}
     # No outside reading: the idle-drift fit falls back to its median.
+    # Learned: no reason is attached.
     assert cool["idle_drift_f_per_hour"] == {"value": -0.5, "source": "learned"}
     # The live early-close amount comes from the engine; the key is kept.
     assert cool["early_close_now_f"] == {"value": None, "source": "learned"}
@@ -188,6 +189,37 @@ async def test_a_ready_value_with_no_observations_is_the_default(client: TestCli
     assert heat["delay_min"] == {"value": 5.0, "source": "learned"}
     assert heat["leak_f_per_min"] == {"value": 0.0, "source": "default"}
     assert heat["open_rate_f_per_min"]["2"] == {"value": 0.0, "source": "default"}
+    # No quiet sample was ever seen, so idle drift says so (Issue #838).
+    assert heat["idle_drift_f_per_hour"] == {
+        "value": 0.0,
+        "source": "default",
+        "reason": {"code": "no_quiet_samples", "longest_quiet_min": None, "needed_min": 20.0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_default_idle_drift_names_the_longest_quiet_stretch(client: TestClient) -> None:
+    room_id = await _room(client)
+    conn = client.app["scheduler"]._db_conn
+    model = RoomThermalModel(
+        room_id=room_id,
+        cycle_type=CycleType.COOL,
+        delay_min=5.0,
+        ready=True,
+        idle_longest_quiet_min=14.0,
+    )
+    await db.upsert_room_thermal_model(conn, model)
+    cool = (await _get(client, room_id))["cycle_types"]["cool"]
+    assert cool["idle_drift_f_per_hour"]["reason"] == {
+        "code": "quiet_too_short",
+        "longest_quiet_min": 14.0,
+        "needed_min": 20.0,
+    }
+    # A learning cycle type gives no reason: the Status row already says why.
+    assert (
+        "reason"
+        not in (await _get(client, room_id))["cycle_types"]["heat"]["idle_drift_f_per_hour"]
+    )
 
 
 @pytest.mark.asyncio

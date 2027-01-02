@@ -527,15 +527,73 @@ def test_idle_drift_runs_and_windows():
 
     # Run 1: 0..120 min every 5 min, warming 1°F/h → two 60-min windows.
     run1 = [idle(m, 66.0 + m / 60) for m in range(0, 121, 5)]
-    # A non-idle sample breaks the run; a 30-min gap breaks the next one.
+    # A sample in a busy window (a cycle's tail) breaks the run; a 30-min gap
+    # breaks the next one.
     brk = [idle(125, 0.0, phase=SamplePhase.POST)]
+    busy = [learner.BusyWindow(THERMO, _m(122), _m(127))]
     short = [idle(m, 66.0) for m in (130, 135)]  # too few samples
     narrow = [idle(m, 66.0) for m in (200, 205, 210)]  # spans only 10 min
     no_outside = [idle(m, 66.0 - m / 600, outside=None) for m in range(300, 341, 5)]
-    m = fit_room(ROOM, CycleType.HEAT, [], run1 + brk + short + narrow + no_outside, NOW)
+    m = fit_room(ROOM, CycleType.HEAT, [], run1 + brk + short + narrow + no_outside, NOW, busy)
     # Two windows of run 1 and the no-outside run; short and narrow add nothing.
     assert m.idle_drift.points == 3
     assert m.idle_drift.median == pytest.approx(1.0, abs=0.01)
+    # The longest quiet run is run 1 (0..120 min).
+    assert m.idle_longest_quiet_min == 120.0
+
+
+def _circulation_day(busy_minutes: tuple[int, int] | None = None) -> list[ThermalSample]:
+    """Beta's upstairs pattern (Issue #838): 10 idle min, then a 5-min
+    circulation run and its 20-min tail, over and over, sampled every minute,
+    while the room cools 0.6°F/h. No sample is IDLE."""
+    samples = []
+    for minute in range(0, 181):
+        phase = SamplePhase.FAN_ONLY if minute % 15 < 5 else SamplePhase.POST
+        samples.append(_bg(_m(minute), 70.0 - 0.01 * minute, 40.0, True, phase, "heat"))
+    return samples
+
+
+def test_idle_drift_is_learned_during_fan_circulation():
+    samples = _circulation_day()
+    assert not any(s.phase is SamplePhase.IDLE for s in samples)
+    m = fit_room(ROOM, CycleType.HEAT, [], samples, NOW)
+    # 0..180 every minute: windows 0-60, 61-121, 122-180 all span >= 20 min.
+    assert m.idle_drift.points == 3
+    assert m.idle_drift.median == pytest.approx(-0.6, abs=0.001)
+    assert m.idle_longest_quiet_min == 180.0
+
+
+def test_idle_drift_skips_cycles_purges_and_their_tails():
+    samples = _circulation_day()
+    # A cycle (or purge) plus its tail over minutes 50..130 leaves two quiet
+    # runs: 0..49 (one point) and 131..180 (one point).
+    busy = [learner.BusyWindow(THERMO, _m(50), _m(130))]
+    m = fit_room(ROOM, CycleType.HEAT, [], samples, NOW, busy)
+    assert m.idle_drift.points == 2
+    assert m.idle_longest_quiet_min == 49.0
+    # Another thermostat's busy window does not touch this room's samples.
+    other = [learner.BusyWindow("climate.downstairs", _m(0), _m(180))]
+    assert fit_room(ROOM, CycleType.HEAT, [], samples, NOW, other).idle_drift.points == 3
+
+
+def test_a_window_nested_in_a_longer_one_does_not_reopen_it():
+    samples = _circulation_day()
+    # A long purge 10..170 with a short cycle 20..30 inside it: 31..169 stays
+    # busy, so the quiet runs are 0..9 and 171..180, both too short.
+    busy = [
+        learner.BusyWindow(THERMO, _m(10), _m(170)),
+        learner.BusyWindow(THERMO, _m(20), _m(30)),
+    ]
+    m = fit_room(ROOM, CycleType.HEAT, [], samples, NOW, busy)
+    assert m.idle_drift.points == 0
+    assert m.idle_longest_quiet_min == 9.0
+
+
+def test_no_quiet_sample_leaves_no_longest_stretch():
+    calling = [_bg(_m(m), 70.0, 40.0, True, SamplePhase.CALLING, "heat") for m in range(30)]
+    m = fit_room(ROOM, CycleType.HEAT, [], calling, NOW)
+    assert m.idle_drift.points == 0
+    assert m.idle_longest_quiet_min is None
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +700,78 @@ async def test_refit_room_from_the_database_matches_the_pure_fit(conn):
     assert stored[CycleType.COOL].ready is True
     assert stored[CycleType.COOL].open_rate[0].median == pytest.approx(pure.open_rate[0].median)
     assert stored[CycleType.HEAT].ready is False
+
+
+async def test_busy_windows_come_from_cycles_and_purges_with_their_tails(conn):
+    rows = [
+        # (id, thermostat, started, ended)
+        ("c-done", THERMO, _m(0), _m(30)),
+        ("c-open", THERMO, _m(300), None),
+        ("demo-c1", THERMO, _m(100), _m(130)),
+        ("c-other", "climate.downstairs", _m(0), _m(10)),
+        ("c-elsewhere", "climate.garage", _m(0), _m(10)),
+    ]
+    for cid, tid, start, end in rows:
+        await conn.execute(
+            "INSERT INTO cycle_logs(id, thermostat_entity_id, started_at, ended_at, mode) "
+            "VALUES(?,?,?,?,?)",
+            (cid, tid, _naive(start), None if end is None else _naive(end), "heating"),
+        )
+    fans = [
+        # (id, kind, started, planned end, ended)
+        ("f-purge", "purge", _m(30), _m(35), _m(34)),
+        ("f-crashed", "purge", _m(200), _m(205), None),
+        ("f-circ", "circulation", _m(60), _m(65), _m(65)),
+    ]
+    for fid, kind, start, planned, end in fans:
+        await conn.execute(
+            "INSERT INTO fan_runs(id, thermostat_entity_id, kind, started_at, planned_end_at, "
+            "ended_at, fan_mode_on) VALUES(?,?,?,?,?,?,?)",
+            (
+                fid,
+                THERMO,
+                kind,
+                _naive(start),
+                _naive(planned),
+                None if end is None else _naive(end),
+                "on",
+            ),
+        )
+    await conn.commit()
+    now = _m(320)
+    got = await learner.load_busy_windows(conn, [THERMO, "climate.downstairs"], now)
+    W = learner.BusyWindow
+    assert sorted(got, key=lambda w: (w.thermostat_entity_id, w.start)) == [
+        W("climate.downstairs", _m(0), _m(30)),
+        W(THERMO, _m(0), _m(50)),  # cycle end + 20-min tail
+        W(THERMO, _m(30), _m(54)),  # purge end + tail
+        W(THERMO, _m(200), _m(225)),  # no end recorded: planned end + tail
+        W(THERMO, _m(300), _m(340)),  # still open: now + tail
+    ]
+    assert await learner.load_busy_windows(conn, [], now) == []
+
+
+async def test_refit_uses_busy_windows_of_every_thermostat_the_room_was_sampled_on(conn):
+    # The room's samples are on THERMO (circulation only), the room itself now
+    # sits on another thermostat. A cycle on THERMO over the middle of the
+    # samples must still be left out of idle drift.
+    room = Room(
+        id=ROOM, name="Back bedroom", thermostat_entity_id="climate.new", temp_offset=OFFSET
+    )
+    await db.upsert_room(conn, room)
+    await db.insert_room_thermal_samples(conn, _circulation_day())
+    await conn.execute(
+        "INSERT INTO cycle_logs(id, thermostat_entity_id, started_at, ended_at, mode) "
+        "VALUES(?,?,?,?,?)",
+        ("c1", THERMO, _naive(_m(50)), _naive(_m(110)), "heating"),
+    )
+    await conn.commit()
+    models = await learner.refit_room(conn, ROOM, NOW)
+    heat = models[CycleType.HEAT]
+    assert heat.idle_drift.points == 2
+    assert heat.idle_longest_quiet_min == 49.0
+    stored = await db.get_room_thermal_models(conn, ROOM)
+    assert stored[CycleType.COOL].idle_longest_quiet_min == 49.0
 
 
 async def test_loader_adds_the_current_offset_to_in_cycle_temps(conn):

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { AdaptiveCycleType, AdaptiveValue, RoomAdaptive } from "../api";
+import type { AdaptiveCycleType, AdaptiveDefaultReason, AdaptiveValue, RoomAdaptive } from "../api";
 import { useUnit } from "../contexts";
 
 type Tag = AdaptiveValue["source"] | null;
@@ -9,6 +9,19 @@ interface Cell {
 }
 
 const DASH = "—";
+
+const QUIET_RULE =
+  "Fan circulation counts as quiet; a cycle, its fan purge and the 20 min after either do not.";
+
+/** One sentence saying why idle drift is still the default (Issue #838). */
+function idleDriftReasonText(which: string, r: AdaptiveDefaultReason): string {
+  const needed = Math.round(r.needed_min);
+  const why =
+    r.code === "quiet_too_short"
+      ? `the longest quiet stretch between cycles so far is ${Math.round(r.longest_quiet_min)} min, and ${needed} min is needed.`
+      : `there has been no quiet time between cycles yet (${needed} min in a row is needed).`;
+  return `Idle drift (${which}) is still the default: ${why} ${QUIET_RULE}`;
+}
 
 /**
  * The read-only "Thresholds in use" table on a room's edit page (Issue #808):
@@ -95,6 +108,18 @@ export default function AdaptiveThresholds({ data }: { data: RoomAdaptive }) {
     { key: "cool", title: "Cooling", data: data.cycle_types.cool },
   ] as const;
 
+  // Heating and cooling are fitted from the same samples, so their reasons
+  // normally match: say it once for both.
+  const reasons: { key: string; titles: string[]; reason: AdaptiveDefaultReason }[] = [];
+  for (const t of types) {
+    const reason = t.data.idle_drift_f_per_hour.reason;
+    if (!reason) continue;
+    const key = `${reason.code}|${reason.longest_quiet_min}|${reason.needed_min}`;
+    const same = reasons.find((r) => r.key === key);
+    if (same) same.titles.push(t.title.toLowerCase());
+    else reasons.push({ key, titles: [t.title.toLowerCase()], reason });
+  }
+
   return (
     <div data-testid="adaptive-thresholds" style={{ marginTop: ".75rem" }}>
       <div className="text-sm" style={{ fontWeight: 600, marginBottom: ".5rem" }}>
@@ -155,6 +180,16 @@ export default function AdaptiveThresholds({ data }: { data: RoomAdaptive }) {
           </tbody>
         </table>
       </div>
+      {reasons.map((r) => (
+        <p
+          key={r.key}
+          className="text-sm text-muted"
+          data-testid="adaptive-idle-reason"
+          style={{ margin: ".5rem 0 0" }}
+        >
+          {idleDriftReasonText(r.titles.join(" and "), r.reason)}
+        </p>
+      ))}
     </div>
   );
 }

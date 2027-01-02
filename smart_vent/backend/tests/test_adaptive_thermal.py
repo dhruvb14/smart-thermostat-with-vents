@@ -62,6 +62,7 @@ class TestRoomThermalModel:
             carry_over=Fitted(median=0.6),
             leak=Fitted(median=0.06, slope=-0.001, intercept=0.04, points=9),
             idle_drift=Fitted(median=-1.1, slope=0.041, intercept=0.0, points=40),
+            idle_longest_quiet_min=95.5,
             cycles_used=14,
             days_used=9.5,
             ready=True,
@@ -78,6 +79,7 @@ class TestRoomThermalModel:
         assert back == RoomThermalModel.learning("r1", CycleType.HEAT)
         assert back.open_rate == {0: ZERO, 1: ZERO, 2: ZERO}
         assert back.ready is False
+        assert back.idle_longest_quiet_min is None
 
     def test_open_rate_buckets_clamp_to_zero_and_two_or_more(self) -> None:
         m = self._model()

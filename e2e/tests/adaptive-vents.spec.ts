@@ -39,9 +39,9 @@ async function growToContent(page: Page) {
   await page.setViewportSize({ width: vp.width, height: Math.max(vp.height, height) });
 }
 
-async function openRoomSettings(page: Page) {
+async function openRoomSettings(page: Page, opts: { idleReason?: boolean } = {}) {
   await thermostatAdaptiveOn(page);
-  await roomAdaptiveOn(page);
+  await roomAdaptiveOn(page, opts);
   await page.goto("/rooms");
   await page.waitForSelector(".loading", { state: "detached", timeout: 15_000 });
   await page.waitForLoadState("networkidle");
@@ -83,6 +83,21 @@ test("room settings — adaptive vent control on", async ({ page }) => {
 
   await growToContent(page);
   await expect(page).toHaveScreenshot("room-settings-adaptive.png", { fullPage: true });
+});
+
+test("room settings — adaptive room whose idle drift is still the default", async ({ page }) => {
+  // Issue #838: the line under the table says why idle drift is not learned.
+  const settings = await openRoomSettings(page, { idleReason: true });
+  const table = settings.getByTestId("adaptive-thresholds");
+  await expect(table.getByTestId("adaptive-idle-reason")).toHaveText(
+    "Idle drift (cooling) is still the default: the longest quiet stretch between cycles so " +
+      "far is 14 min, and 20 min is needed. Fan circulation counts as quiet; a cycle, its fan " +
+      "purge and the 20 min after either do not.",
+  );
+  await growToContent(page);
+  await expect(page).toHaveScreenshot("room-settings-adaptive-idle-reason.png", {
+    fullPage: true,
+  });
 });
 
 test("room settings — adaptive room with a large temperature offset", async ({ page }) => {

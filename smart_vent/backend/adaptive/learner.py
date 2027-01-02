@@ -22,6 +22,12 @@ Where the data comes from:
   even after an offset change. They supply the temperatures after a cycle
   ends (carry-over keeps going after the cycle, and the post-cycle fan purge),
   the outside temperature during a cycle, and the idle-drift data.
+- **Busy windows** (``cycle_logs`` and purge ``fan_runs`` of the room's
+  thermostats): a cycle or a post-cycle fan purge plus the
+  ``DENSE_SAMPLE_TAIL_MIN`` after it. Idle drift is learned from every
+  background sample OUTSIDE these windows, fan circulation included
+  (Issue #838): with circulation on, the blower runs every few idle minutes
+  and its tail would otherwise leave no sample to learn from.
 - **Vent events** (``cycle_vent_events``): when this room's vent opened and
   closed (closed windows come from ``vent_leaks.closed_windows``, the #806
   detection) and how many OTHER vents were open over time.
@@ -45,7 +51,13 @@ import aiosqlite
 
 from .. import db
 from ..vent_leaks import closed_windows
-from .constants import CARRY_OVER_WINDOW_MIN, LEARN_MIN_CYCLES, LEARN_MIN_DAYS, OTHER_VENT_BUCKETS
+from .constants import (
+    CARRY_OVER_WINDOW_MIN,
+    DENSE_SAMPLE_TAIL_MIN,
+    LEARN_MIN_CYCLES,
+    LEARN_MIN_DAYS,
+    OTHER_VENT_BUCKETS,
+)
 from .fit import fit_linear, ols
 from .thermal import CycleType, Fitted, RoomThermalModel, SamplePhase, ThermalSample
 
@@ -64,17 +76,52 @@ MIN_SLOPE_SAMPLES = 3
 # short (background sampling is every minute around cycles, 5 otherwise).
 MAX_INTERP_GAP_MIN = 6.0
 
-# Idle drift: consecutive IDLE samples at most this far apart form one run;
-# each run is cut into windows of IDLE_WINDOW_MIN, and a window gives a point
-# when it spans at least IDLE_MIN_SPAN_MIN.
+# Idle drift: consecutive QUIET samples (see ``_quiet``) at most this far apart
+# form one run; each run is cut into windows of IDLE_WINDOW_MIN, and a window
+# gives a point when it spans at least IDLE_MIN_SPAN_MIN.
 IDLE_MAX_GAP_MIN = 12.0
 IDLE_WINDOW_MIN = 60.0
 IDLE_MIN_SPAN_MIN = 20.0
+
+# Why idle drift is still the default (Issue #838), as the adaptive API names it:
+# no quiet sample at all, or no quiet run spanning IDLE_MIN_SPAN_MIN.
+IDLE_REASON_NO_QUIET = "no_quiet_samples"
+IDLE_REASON_TOO_SHORT = "quiet_too_short"
 
 # Vent-event actions that mean "this room's vent opened on a call".
 _OPEN_ON_CALL = ("opened_at_start", "opened_at_repair")
 
 _MODE_TO_TYPE = {"heating": CycleType.HEAT, "cooling": CycleType.COOL}
+
+# Phases a quiet sample can have: no cycle is open on the thermostat. A
+# ``fan_only`` or ``post`` sample is quiet only outside every busy window, so
+# only fan circulation and its tail qualify (Issue #838).
+_QUIET_PHASES = (SamplePhase.IDLE, SamplePhase.FAN_ONLY, SamplePhase.POST)
+
+
+@dataclass(frozen=True)
+class BusyWindow:
+    """A stretch when a thermostat's room drift is not idle drift.
+
+    A cycle or a post-cycle fan purge, from its start to ``DENSE_SAMPLE_TAIL_MIN``
+    after its end (carry-over and the purge's leak, not the room's own drift).
+    """
+
+    thermostat_entity_id: str
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class IdleDriftResult:
+    """Idle-drift observations, and why there may be none."""
+
+    xs: list[float | None]
+    ys: list[float]
+    # Minutes spanned by the longest run of quiet samples, or None when there
+    # is no quiet sample at all. Shown on the Rooms page while idle drift is
+    # still the default.
+    longest_quiet_min: float | None
 
 
 def cycle_type_of(mode: str) -> CycleType | None:
@@ -359,23 +406,53 @@ def _leak_point(
     _add(pts.leak, _gap(outside, _mean([v for _, v in stretch])), toward(rate))
 
 
-def _idle_points(bg: _Background) -> tuple[list[float | None], list[float]]:
-    """Signed °F/h from IDLE background samples, against the outside gap."""
+class _Busy:
+    """Busy windows by thermostat, for a fast "is this sample busy" check."""
+
+    def __init__(self, windows: Sequence[BusyWindow]) -> None:
+        by_tid: dict[str, list[tuple[datetime, datetime]]] = {}
+        for w in windows:
+            by_tid.setdefault(w.thermostat_entity_id, []).append((w.start, w.end))
+        self._starts: dict[str, list[datetime]] = {}
+        # Running maximum of the window ends, so one bisect answers whether
+        # any window starting at or before a time is still open at it.
+        self._max_ends: dict[str, list[datetime]] = {}
+        for tid, spans in by_tid.items():
+            spans.sort()
+            self._starts[tid] = [a for a, _ in spans]
+            ends: list[datetime] = []
+            for _, b in spans:
+                ends.append(b if not ends else max(ends[-1], b))
+            self._max_ends[tid] = ends
+
+    def covers(self, s: ThermalSample) -> bool:
+        starts = self._starts.get(s.thermostat_entity_id)
+        if not starts:
+            return False
+        i = bisect.bisect_right(starts, s.ts)
+        return i > 0 and self._max_ends[s.thermostat_entity_id][i - 1] >= s.ts
+
+
+def _quiet(s: ThermalSample, busy: _Busy) -> bool:
+    """No cycle, no fan purge, and not in the tail of either (Issue #838)."""
+    return s.phase in _QUIET_PHASES and not busy.covers(s)
+
+
+def _idle_points(bg: _Background, busy: _Busy) -> IdleDriftResult:
+    """Signed °F/h from quiet background samples, against the outside gap."""
     xs: list[float | None] = []
     ys: list[float] = []
     runs: list[list[ThermalSample]] = []
-    prev: ThermalSample | None = None
+    prev_quiet: ThermalSample | None = None
     for s in bg.samples:
-        if s.phase is SamplePhase.IDLE:
-            if (
-                prev is not None
-                and prev.phase is SamplePhase.IDLE
-                and _minutes(prev.ts, s.ts) <= IDLE_MAX_GAP_MIN
-            ):
-                runs[-1].append(s)
-            else:
-                runs.append([s])
-        prev = s
+        if not _quiet(s, busy):
+            prev_quiet = None
+            continue
+        if prev_quiet is not None and _minutes(prev_quiet.ts, s.ts) <= IDLE_MAX_GAP_MIN:
+            runs[-1].append(s)
+        else:
+            runs.append([s])
+        prev_quiet = s
     for run in runs:
         chunk: list[ThermalSample] = []
         for s in run:
@@ -384,7 +461,8 @@ def _idle_points(bg: _Background) -> tuple[list[float | None], list[float]]:
                 chunk = []
             chunk.append(s)
         _idle_chunk(chunk, xs, ys)
-    return xs, ys
+    longest = max((_minutes(r[0].ts, r[-1].ts) for r in runs), default=None)
+    return IdleDriftResult(xs, ys, longest)
 
 
 def _idle_chunk(chunk: list[ThermalSample], xs: list[float | None], ys: list[float]) -> None:
@@ -409,8 +487,12 @@ def fit_room(
     cycles: list[LearnCycle],
     samples: list[ThermalSample],
     now: datetime,
+    busy: Sequence[BusyWindow] = (),
 ) -> RoomThermalModel:
     """Learn one room's model for one cycle type.
+
+    *busy* are the cycles and fan purges (with their tails) of the room's
+    thermostats; idle drift is learned from the samples outside them.
 
     Only learnable cycles of *cycle_type* count (the room was calling and its
     vent closed on reaching target). The model is ``ready`` once the first of
@@ -425,7 +507,7 @@ def fit_room(
     pts = _Points.empty()
     for c in learnable:
         _extract(c, cycle_type.sign, bg, pts)
-    idle_x, idle_y = _idle_points(bg)
+    idle = _idle_points(bg, _Busy(busy))
 
     days = _minutes(learnable[0].started_at, now) / 1440.0 if learnable else 0.0
     days = max(days, 0.0)
@@ -438,7 +520,10 @@ def fit_room(
         open_rate=open_rate,
         carry_over=fit_linear(*pts.carry_over),
         leak=fit_linear(*pts.leak),
-        idle_drift=fit_linear(idle_x, idle_y),
+        idle_drift=fit_linear(idle.xs, idle.ys),
+        idle_longest_quiet_min=(
+            None if idle.longest_quiet_min is None else round(idle.longest_quiet_min, 1)
+        ),
         cycles_used=count,
         days_used=round(days, 2),
         ready=days >= LEARN_MIN_DAYS and count >= LEARN_MIN_CYCLES,
@@ -534,6 +619,40 @@ async def load_cycles(
     ]
 
 
+async def load_busy_windows(
+    conn: aiosqlite.Connection, thermostat_ids: Sequence[str], now: datetime
+) -> list[BusyWindow]:
+    """Cycles and fan purges of these thermostats, each with its tail.
+
+    A cycle or purge still open runs to *now* (a purge that never recorded an
+    end stops at its planned end, so a crash cannot mark the rest of history
+    busy). Demo seed cycles are left out. Circulation runs are NOT busy: their
+    samples are what idle drift learns from when circulation is on (#838).
+    """
+    if not thermostat_ids:
+        return []
+    tail = timedelta(minutes=DENSE_SAMPLE_TAIL_MIN)
+    marks = ",".join("?" * len(thermostat_ids))
+    windows: list[BusyWindow] = []
+    async with conn.execute(
+        "SELECT thermostat_entity_id, started_at, ended_at FROM cycle_logs "
+        f"WHERE thermostat_entity_id IN ({marks}) AND id NOT LIKE 'demo-%'",
+        tuple(thermostat_ids),
+    ) as cur:
+        for r in await cur.fetchall():
+            end = _ts(r["ended_at"]) if r["ended_at"] else now
+            windows.append(BusyWindow(r["thermostat_entity_id"], _ts(r["started_at"]), end + tail))
+    async with conn.execute(
+        "SELECT thermostat_entity_id, started_at, ended_at, planned_end_at FROM fan_runs "
+        f"WHERE thermostat_entity_id IN ({marks}) AND kind = 'purge'",
+        tuple(thermostat_ids),
+    ) as cur:
+        for r in await cur.fetchall():
+            end = _ts(r["ended_at"] or r["planned_end_at"])
+            windows.append(BusyWindow(r["thermostat_entity_id"], _ts(r["started_at"]), end + tail))
+    return windows
+
+
 async def refit_room(
     conn: aiosqlite.Connection, room_id: str, now: datetime
 ) -> dict[CycleType, RoomThermalModel]:
@@ -547,9 +666,13 @@ async def refit_room(
         return {}
     cycles = await load_cycles(conn, room_id, room.temp_offset)
     samples = await db.get_room_thermal_samples(conn, room_id)
+    # Every thermostat the samples were taken under: a room moved to another
+    # thermostat keeps its older samples.
+    tids = sorted({s.thermostat_entity_id for s in samples} | {room.thermostat_entity_id})
+    busy = await load_busy_windows(conn, tids, now)
     models: dict[CycleType, RoomThermalModel] = {}
     for cycle_type in CycleType:
-        model = fit_room(room_id, cycle_type, cycles, samples, now)
+        model = fit_room(room_id, cycle_type, cycles, samples, now, busy)
         await db.upsert_room_thermal_model(conn, model)
         models[cycle_type] = model
     return models

@@ -38,7 +38,7 @@ All values are learned per room and per cycle type. Each one is fitted against t
 | **Open rate** | °F per minute the room moves with its vent open, learned separately for **0, 1 and 2 or more other vents open**, because a room changes more slowly when it shares the air |
 | **Carry-over** | °F the room keeps moving in the ~7 minutes after its vent closes (air already in the duct, sensor lag). It happens even if the cycle ends |
 | **Leak** | °F per minute the room keeps moving with its vent closed while the blower runs, including the [fan purge](./fan-circulation.md) after a cycle |
-| **Idle drift** | °F per hour the room moves with the system off |
+| **Idle drift** | °F per hour the room moves between cycles: no cycle, no fan purge, and not within 20 minutes of either. [Fan circulation](./fan-circulation.md#when-circulation-starts) counts as between cycles, because with circulation on that is what the house does between cycles (see [Idle drift and fan circulation](#idle-drift-and-fan-circulation)) |
 
 Learning works from the **sensor-corrected** room temperature (reading + temperature offset), the same value the engine compares to target. Rates and amounts are temperature differences, stored in °F and shown in your display unit (1 °F of difference is 0.56 °C, with no 32° shift).
 
@@ -91,7 +91,7 @@ Each room's edit form on the **Rooms** page shows a read-only **Thresholds in us
 | **Idle drift now (per hour)** | °F per hour at the current outside temperature |
 | **Near target when another room cycles** | `Rides along` while learning; `Left out if predicted to reach target` once adaptive |
 
-Each value carries a `learned` or `default` tag. An open rate of 0 or less is tagged `default`, because Plenum treats it as not learned yet (see step 2). While a cycle type is learning, the fixed rules are in charge, so its values show `—` and `default` (and the vent closes at target: early by 0). The table fills in even while the room's switch is off. The same data is available from `GET /api/rooms/{room_id}/adaptive`, with every amount in °F.
+Each value carries a `learned` or `default` tag. When an adaptive room's idle drift is still `default`, a line under the table says why: either there has been no quiet time between cycles yet, or the longest quiet stretch so far (say 14 min) is shorter than the 20 minutes a measurement needs. The API gives the same as a `reason` on `idle_drift_f_per_hour` (`no_quiet_samples` or `quiet_too_short`, with `longest_quiet_min` and `needed_min`). An open rate of 0 or less is tagged `default`, because Plenum treats it as not learned yet (see step 2). While a cycle type is learning, the fixed rules are in charge, so its values show `—` and `default` (and the vent closes at target: early by 0). The table fills in even while the room's switch is off. The same data is available from `GET /api/rooms/{room_id}/adaptive`, with every amount in °F.
 
 ## Pre-cool / pre-heat
 
@@ -107,6 +107,12 @@ The cycle history only records rooms while they are in a running cycle, which is
 Each sample stores the room's raw sensor average and its temperature offset at the time, the outside temperature, whether the vent was open, the thermostat's mode, and what the room was doing (idle, calling, served, fan only, just after a cycle, or left out of a running cycle). Storing the offset beside the raw reading means that correcting an offset later does not make old samples wrong. A room with no fresh sensor reading is not sampled; an implausible outside reading is stored as empty and the sample is kept.
 
 Samples follow **Metrics retention** (**Logs → Retention**, default 365 days, `0` keeps everything), the same window as cycle history; see [Retention](./observability.md#retention). Lowering it shortens what the learner can use.
+
+### Idle drift and fan circulation
+
+Idle drift is measured over stretches of at least 20 minutes in which the thermostat has no cycle and no fan purge, and which start at least 20 minutes after the last one ended (the carry-over and the purge's leak are not the room's own drift). Fan circulation runs and the minutes after them do count. Before this rule (issue #838), a circulation run every 10 or 15 idle minutes left no such stretch at all, so idle drift stayed at its default of 0 for every room. The rule is applied when the model is refitted, so samples recorded before it are used too.
+
+If your thermostat cycles so often that it is never quiet for 20 minutes, idle drift stays at 0 and the Rooms page says so. A room is then left out of another room's cycle on leak alone, and is brought back if it does not move as predicted.
 
 ## Without an outside sensor
 

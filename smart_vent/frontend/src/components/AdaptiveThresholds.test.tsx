@@ -2,7 +2,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import AdaptiveThresholds from "./AdaptiveThresholds";
-import type { RoomAdaptive } from "../api";
+import type { AdaptiveDefaultReason, RoomAdaptive } from "../api";
 import { UnitContext, buildUnitContext } from "../contexts";
 import { adaptiveType, learningType, roomAdaptive } from "../adaptiveTestFixtures";
 
@@ -143,6 +143,71 @@ describe("AdaptiveThresholds (#808)", () => {
     expect(cell("Leak with vent closed (per min)", "cooling")).toMatchObject({
       value: "0°F/min",
       tag: "default",
+    });
+  });
+
+  describe("why idle drift is still the default (#838)", () => {
+    const short = {
+      code: "quiet_too_short",
+      longest_quiet_min: 14.4,
+      needed_min: 20,
+    } as const;
+    const drift = (reason?: AdaptiveDefaultReason) => ({
+      value: 0,
+      source: "default" as const,
+      ...(reason ? { reason } : {}),
+    });
+
+    it("says it once when heating and cooling share the reason", () => {
+      renderIn(
+        "F",
+        roomAdaptive({
+          cycle_types: {
+            heat: adaptiveType({ idle_drift_f_per_hour: drift(short) }),
+            cool: adaptiveType({ idle_drift_f_per_hour: drift(short) }),
+          },
+        })
+      );
+      const lines = screen.getAllByTestId("adaptive-idle-reason");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toHaveTextContent(
+        "Idle drift (heating and cooling) is still the default: the longest quiet stretch " +
+          "between cycles so far is 14 min, and 20 min is needed. Fan circulation counts as " +
+          "quiet; a cycle, its fan purge and the 20 min after either do not."
+      );
+      expect(cell("Idle drift now (per hour)", "cooling").tag).toBe("default");
+    });
+
+    it("names each cycle type when the reasons differ", () => {
+      renderIn(
+        "C",
+        roomAdaptive({
+          cycle_types: {
+            heat: adaptiveType({
+              idle_drift_f_per_hour: drift({
+                code: "no_quiet_samples",
+                longest_quiet_min: null,
+                needed_min: 20,
+              }),
+            }),
+            cool: adaptiveType({ idle_drift_f_per_hour: drift(short) }),
+          },
+        })
+      );
+      const lines = screen.getAllByTestId("adaptive-idle-reason").map((p) => p.textContent);
+      expect(lines).toEqual([
+        "Idle drift (heating) is still the default: there has been no quiet time between " +
+          "cycles yet (20 min in a row is needed). Fan circulation counts as quiet; a cycle, " +
+          "its fan purge and the 20 min after either do not.",
+        "Idle drift (cooling) is still the default: the longest quiet stretch between cycles " +
+          "so far is 14 min, and 20 min is needed. Fan circulation counts as quiet; a cycle, " +
+          "its fan purge and the 20 min after either do not.",
+      ]);
+    });
+
+    it("says nothing when idle drift is learned or still learning", () => {
+      renderIn("F", mixed);
+      expect(screen.queryByTestId("adaptive-idle-reason")).toBeNull();
     });
   });
 });

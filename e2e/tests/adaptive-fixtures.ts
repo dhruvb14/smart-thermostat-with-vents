@@ -35,7 +35,16 @@ const learned = (value: number) => ({ value, source: "learned" }) as const;
  * with the design's back-bedroom cooling numbers (scenario 1: 45°F outside,
  * close 2.4°F early, inside the 3°F cap).
  */
-export function adaptivePayload(roomId: string) {
+export function adaptivePayload(roomId: string, opts: { idleReason?: boolean } = {}) {
+  // Issue #838: cooling adaptive but idle drift never learned, because the
+  // thermostat is never quiet for 20 min between cycles.
+  const idleDrift = opts.idleReason
+    ? {
+        value: 0,
+        source: "default",
+        reason: { code: "quiet_too_short", longest_quiet_min: 14, needed_min: 20 },
+      }
+    : learned(-1.1);
   return {
     room_id: roomId,
     thermostat_enabled: true,
@@ -68,7 +77,7 @@ export function adaptivePayload(roomId: string) {
         open_rate_f_per_min: { "0": learned(0.21), "1": learned(0.18), "2": learned(0.14) },
         carry_over_f: learned(0.6),
         leak_f_per_min: learned(-0.06),
-        idle_drift_f_per_hour: learned(-1.1),
+        idle_drift_f_per_hour: idleDrift,
         early_close_now_f: learned(2.4),
         early_close_cap_f: 3,
       },
@@ -102,7 +111,10 @@ export async function thermostatAdaptiveOn(page: Page): Promise<void> {
  * Show Living Room with its adaptive switch on (the list and the per-room
  * GET the Rooms page reads), and answer its adaptive GET with the fixture.
  */
-export async function roomAdaptiveOn(page: Page): Promise<void> {
+export async function roomAdaptiveOn(
+  page: Page,
+  opts: { idleReason?: boolean } = {},
+): Promise<void> {
   const on = (room: Json) =>
     room.name === ADAPTIVE_ROOM ? { ...room, adaptive_vent_enabled: true } : room;
   await page.route("**/api/rooms", (route) =>
@@ -112,6 +124,6 @@ export async function roomAdaptiveOn(page: Page): Promise<void> {
   await page.route("**/api/rooms/*", (route) => rewriteGet(route, (body) => on(body as Json)));
   await page.route("**/api/rooms/*/adaptive", async (route) => {
     const roomId = decodeURIComponent(route.request().url().split("/api/rooms/")[1].split("/")[0]);
-    await route.fulfill({ json: adaptivePayload(roomId) });
+    await route.fulfill({ json: adaptivePayload(roomId, opts) });
   });
 }
