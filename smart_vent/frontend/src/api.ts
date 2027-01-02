@@ -1358,6 +1358,17 @@ export interface AdaptiveValue {
   source: "default" | "learned";
 }
 
+// Why an adaptive room's idle drift is still the default (Issue #838): no
+// quiet time between cycles seen yet, or none long enough. Quiet means no
+// cycle, no fan purge and not within 20 min of either; fan circulation counts.
+export type AdaptiveDefaultReason =
+  | { code: "no_quiet_samples"; longest_quiet_min: null; needed_min: number }
+  | { code: "quiet_too_short"; longest_quiet_min: number; needed_min: number };
+
+export interface AdaptiveIdleDrift extends AdaptiveValue {
+  reason?: AdaptiveDefaultReason;
+}
+
 export interface AdaptiveCycleType {
   status: "learning" | "adaptive";
   days_used: number;
@@ -1370,7 +1381,7 @@ export interface AdaptiveCycleType {
   carry_over_f: AdaptiveValue;
   leak_f_per_min: AdaptiveValue;
   // Signed °F/h (positive = warming), at the current outside temperature.
-  idle_drift_f_per_hour: AdaptiveValue;
+  idle_drift_f_per_hour: AdaptiveIdleDrift;
   early_close_now_f: AdaptiveValue;
   early_close_cap_f: number;
 }

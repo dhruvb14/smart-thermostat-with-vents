@@ -542,6 +542,35 @@ class AdaptiveValueSchema(Schema):
     source = fields.Str(metadata={"description": "default | learned"})
 
 
+class AdaptiveDefaultReasonSchema(Schema):
+    """Why a value is still the default although the room is adaptive (Issue #838)."""
+
+    code = fields.Str(
+        metadata={
+            "description": "no_quiet_samples (no sample between cycles yet) | "
+            "quiet_too_short (no stretch between cycles long enough yet)"
+        }
+    )
+    longest_quiet_min = fields.Float(
+        allow_none=True,
+        metadata={
+            "description": "Minutes of the longest stretch between cycles seen "
+            "(no cycle, no fan purge, not within 20 min of either; fan circulation "
+            "counts), or null when there is none"
+        },
+    )
+    needed_min = fields.Float(metadata={"description": "Minutes a stretch needs (20)"})
+
+
+class AdaptiveIdleDriftSchema(AdaptiveValueSchema):
+    """Idle drift (signed °F/h), with the reason while it is still the default."""
+
+    reason = fields.Nested(
+        AdaptiveDefaultReasonSchema,
+        metadata={"description": "Present only while an adaptive room's idle drift is default"},
+    )
+
+
 class AdaptiveOpenRateSchema(Schema):
     """Open rate (°F/min toward target) by number of OTHER open vents (Issue #808)."""
 
@@ -567,7 +596,7 @@ class AdaptiveCycleTypeSchema(Schema):
     open_rate_f_per_min = fields.Nested(AdaptiveOpenRateSchema)
     carry_over_f = fields.Nested(AdaptiveValueSchema)
     leak_f_per_min = fields.Nested(AdaptiveValueSchema)
-    idle_drift_f_per_hour = fields.Nested(AdaptiveValueSchema)
+    idle_drift_f_per_hour = fields.Nested(AdaptiveIdleDriftSchema)
     early_close_now_f = fields.Nested(AdaptiveValueSchema)
     early_close_cap_f = fields.Float(
         metadata={"description": "Hard cap on closing early (°F delta), never exceeded"}

@@ -3,7 +3,10 @@
 
 Samples EVERY room on each thermostat — not only the rooms in a running cycle —
 into ``room_thermal_samples``, so the learner can see carry-over after a vent
-closes, leak during fan runs and idle drift with the system off.
+closes, leak during fan runs and idle drift between cycles. The phase stored
+with each sample says only what the thermostat was doing; which samples count
+as "between cycles" (fan circulation included, Issue #838) is decided by the
+learner at refit time, so old samples are reclassified with it.
 
 Cadence, decided per thermostat on every run of a once-a-minute job:
 

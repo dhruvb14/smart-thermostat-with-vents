@@ -117,6 +117,8 @@ When all of these hold:
 
 A run that is due but held back writes one `Fan circulation is due … but waiting — <reason>` line, once per reason, not every minute. Routine reasons (system off, a cycle running, the thermostat unavailable, the fan already on, a restore still pending) are not logged.
 
+[Adaptive vent control](./adaptive-vents.md#idle-drift-and-fan-circulation) treats circulation runs as time between cycles, so a room still learns its idle drift however short the idle interval is. A fan purge after a cycle does not count.
+
 ## Fan cooling while the AC is locked out
 
 On a cold night the [cooling lockout](./safety.md#outdoor-temperature-cooling-lockout) (`cooling_lockout_below_f`, #209) refuses to run the AC compressor. A room can still call for cooling then, typically one that a heating cycle for another room overheated through its closed vent (#806). Without this setting the room waits until it cools on its own. With it on, Plenum runs the fan alone instead, like a cooling cycle, and keeps checking that it works (#805).

@@ -47,7 +47,7 @@ class CycleType(StrEnum):
 class SamplePhase(StrEnum):
     """What the room was doing when a background sample was taken."""
 
-    IDLE = "idle"  # no cycle and no fan run on the thermostat
+    IDLE = "idle"  # no cycle and no fan run on the thermostat, and no tail
     CALLING = "calling"  # in a cycle with its vent open
     SERVED = "served"  # in a cycle with its vent closed (reached target)
     FAN_ONLY = "fan_only"  # a fan run (purge/circulation) is open, no cycle
@@ -139,8 +139,13 @@ class RoomThermalModel:
     # °F/min toward target past a closed vent while the blower runs (cycle or
     # post-cycle fan), after the carry-over window.
     leak: Fitted = ZERO
-    # Signed °F/h with no cycle and no fan, as a function of the outside gap.
+    # Signed °F/h between cycles, as a function of the outside gap: no cycle,
+    # no fan purge and not within 20 min of either. Fan circulation counts as
+    # between cycles (Issue #838).
     idle_drift: Fitted = ZERO
+    # Minutes spanned by the longest quiet stretch the learner found (None:
+    # none at all). Explains a default idle drift on the Rooms page (#838).
+    idle_longest_quiet_min: float | None = None
     cycles_used: int = 0
     days_used: float = 0.0
     ready: bool = False
@@ -158,6 +163,7 @@ class RoomThermalModel:
                 "carry_over": self.carry_over.to_dict(),
                 "leak": self.leak.to_dict(),
                 "idle_drift": self.idle_drift.to_dict(),
+                "idle_longest_quiet_min": self.idle_longest_quiet_min,
                 "cycles_used": self.cycles_used,
                 "days_used": self.days_used,
                 "ready": self.ready,
@@ -185,6 +191,11 @@ class RoomThermalModel:
             carry_over=Fitted.from_dict(d["carry_over"]) if "carry_over" in d else ZERO,
             leak=Fitted.from_dict(d["leak"]) if "leak" in d else ZERO,
             idle_drift=Fitted.from_dict(d["idle_drift"]) if "idle_drift" in d else ZERO,
+            idle_longest_quiet_min=(
+                None
+                if d.get("idle_longest_quiet_min") is None
+                else float(d["idle_longest_quiet_min"])
+            ),
             cycles_used=int(d.get("cycles_used", 0)),
             days_used=float(d.get("days_used", 0.0)),
             ready=bool(d.get("ready", False)),

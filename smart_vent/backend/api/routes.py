@@ -38,6 +38,7 @@ from .. import (
     version,
 )
 from ..adaptive import constants as adaptive_constants
+from ..adaptive.learner import IDLE_MIN_SPAN_MIN, IDLE_REASON_NO_QUIET, IDLE_REASON_TOO_SHORT
 from ..adaptive.thermal import CycleType, Fitted, RoomThermalModel
 from ..engine import room_manager
 from ..models import (
@@ -1586,6 +1587,19 @@ def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None)
             entry["source"] = "default"
         return entry
 
+    def idle_drift(m: RoomThermalModel) -> dict[str, Any]:
+        # A default idle drift says why (Issue #838): no quiet sample at all,
+        # or no quiet stretch long enough to measure a slope over.
+        entry = fitted(m.idle_drift)
+        if entry["source"] == "default":
+            longest = m.idle_longest_quiet_min
+            entry["reason"] = {
+                "code": IDLE_REASON_NO_QUIET if longest is None else IDLE_REASON_TOO_SHORT,
+                "longest_quiet_min": longest,
+                "needed_min": IDLE_MIN_SPAN_MIN,
+            }
+        return entry
+
     body.update(
         delay_min={"value": model.delay_min, "source": "learned"},
         open_rate_f_per_min={
@@ -1593,7 +1607,7 @@ def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None)
         },
         carry_over_f=fitted(model.carry_over),
         leak_f_per_min=fitted(model.leak),
-        idle_drift_f_per_hour=fitted(model.idle_drift),
+        idle_drift_f_per_hour=idle_drift(model),
         # The live early-close amount: null here, filled in by
         # get_room_adaptive from the engine while a cycle of this type runs.
         early_close_now_f={"value": None, "source": "learned"},
