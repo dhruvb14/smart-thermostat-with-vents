@@ -574,6 +574,53 @@ class TestVentFailureLogging:
         assert details["direction"] == "open"
 
     @pytest.mark.asyncio
+    async def test_bare_timeout_is_logged_with_a_reason(self):
+        """#825: a TimeoutError() has no text, so the event used to end in ": "
+        with an empty error field. It must name the timeout and its type."""
+        ha = _make_ha({"cover.v1": "closed"})
+        ha.set_cover_tilt_position.side_effect = TimeoutError()
+        event_logger = _RecordingLogger()
+        ctrl = VentController(ha, event_logger=event_logger)
+
+        await ctrl.open_room_vents(
+            [_make_vent("r1", "cover.v1", control_method="set_tilt_position")]
+        )
+
+        errors = [e for e in event_logger.events if e[0] == "error"]
+        assert len(errors) == 1
+        _, _, message, details = errors[0]
+        assert message == (
+            "Failed to open vent cover.v1 using set_tilt_position: timed out with no answer"
+        )
+        assert details == {
+            "entity_id": "cover.v1",
+            "control_method": "set_tilt_position",
+            "direction": "open",
+            "error": "timed out with no answer",
+            "error_type": "TimeoutError",
+        }
+
+    @pytest.mark.asyncio
+    async def test_home_assistant_timeout_message_reaches_the_event(self):
+        """HAClient's own timeout text is what the Events feed shows."""
+        ha = _make_ha({"cover.v1": "closed"})
+        ha.set_cover_tilt_position.side_effect = TimeoutError(
+            "Home Assistant did not answer within 10 s"
+        )
+        event_logger = _RecordingLogger()
+        ctrl = VentController(ha, event_logger=event_logger)
+
+        await ctrl.open_room_vents(
+            [_make_vent("r1", "cover.v1", control_method="set_tilt_position")]
+        )
+
+        _, _, message, details = [e for e in event_logger.events if e[0] == "error"][0]
+        assert message.endswith(": Home Assistant did not answer within 10 s")
+        assert details is not None
+        assert details["error"] == "Home Assistant did not answer within 10 s"
+        assert details["error_type"] == "TimeoutError"
+
+    @pytest.mark.asyncio
     async def test_close_all_zone_vents_continues_on_failure(self):
         """Emergency close: one failure must not prevent the rest from closing."""
         ha = _make_ha({"cover.v1": "open", "cover.v2": "open"})
@@ -832,6 +879,23 @@ class TestForceCloseVents:
         level, category, message, details = logger.log.await_args[0]
         assert level == "error"
         assert "HA service error" in message or "HA service error" in str(details)
+
+    @pytest.mark.asyncio
+    async def test_close_timeout_names_the_close_and_the_timeout(self):
+        """#825: the close direction carries the same non-blank reason."""
+        ha = _make_ha_with_states({"cover.v": {"state": "open", "attributes": {}}})
+        ha.close_cover = AsyncMock(side_effect=TimeoutError())
+        logger = AsyncMock()
+        vc = VentController(ha, event_logger=logger)
+
+        await vc.force_close_vents([RoomVent.create("r1", "cover.v", control_method="open_close")])
+
+        level, category, message, details = logger.log.await_args[0]
+        assert (level, category) == ("error", "engine")
+        assert message == "Failed to close vent cover.v using open_close: timed out with no answer"
+        assert details["direction"] == "close"
+        assert details["error"] == "timed out with no answer"
+        assert details["error_type"] == "TimeoutError"
 
     @pytest.mark.asyncio
     async def test_emergency_close_all_does_not_invert_closed_toggle_vents(self):

@@ -56,6 +56,11 @@ _HANDSHAKE_TIMEOUT_S = 10
 # WebSocket heartbeat (ping) interval so a silently-dropped peer is detected.
 _WS_HEARTBEAT_S = 30
 
+# How long a command may take to be sent, and then to be answered, before it
+# fails. The answer for a cover waits on the vent itself, often a cloud API.
+_SEND_TIMEOUT_S = 5.0
+_RESULT_TIMEOUT_S = 10.0
+
 
 class HAClient:
     """Async HA WebSocket client. Call `start()` once; it runs forever."""
@@ -671,13 +676,25 @@ class HAClient:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[msg_id] = fut
         try:
-            await asyncio.wait_for(self._ws.send_json(payload), timeout=5.0)
-        except Exception:
+            await asyncio.wait_for(self._ws.send_json(payload), timeout=_SEND_TIMEOUT_S)
+        except Exception as exc:
             self._pending.pop(msg_id, None)
             if not fut.done():
                 fut.cancel()
+            if isinstance(exc, TimeoutError):
+                # A bare TimeoutError has no text, so the Events feed showed a
+                # blank reason (#825). Say what timed out.
+                raise TimeoutError(
+                    f"Home Assistant did not accept the command within {_SEND_TIMEOUT_S:g} s"
+                ) from None
             raise
-        result: dict[Any, Any] = await asyncio.wait_for(fut, timeout=10.0)
+        try:
+            result: dict[Any, Any] = await asyncio.wait_for(fut, timeout=_RESULT_TIMEOUT_S)
+        except TimeoutError:
+            self._pending.pop(msg_id, None)
+            raise TimeoutError(
+                f"Home Assistant did not answer within {_RESULT_TIMEOUT_S:g} s"
+            ) from None
         return result
 
 

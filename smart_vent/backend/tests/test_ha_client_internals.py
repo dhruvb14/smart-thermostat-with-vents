@@ -550,6 +550,49 @@ class TestSend:
         # Pending future must have been cleaned up
         assert client._pending == {}
 
+    async def test_unanswered_command_times_out_with_a_reason(self):
+        """#825: a bare TimeoutError from wait_for has no text, which the
+        Events feed showed as a blank reason. The timeout must say what
+        happened, stay a TimeoutError, and drop its pending entry."""
+        client = HAClient("ws://ha.local", "tok")
+        client._connected.set()
+        client._ws = AsyncMock()  # send_json succeeds; no result ever arrives
+
+        with (
+            patch("backend.ha_client._RESULT_TIMEOUT_S", 0.01),
+            pytest.raises(TimeoutError) as info,
+        ):
+            await client._send({"type": "call_service"})
+
+        assert str(info.value) == "Home Assistant did not answer within 0.01 s"
+        assert client._pending == {}
+
+    async def test_send_timeout_says_the_command_was_not_accepted(self):
+        client = HAClient("ws://ha.local", "tok")
+        client._connected.set()
+        mock_ws = AsyncMock()
+
+        async def stuck_send(_payload):
+            await asyncio.sleep(1)
+
+        mock_ws.send_json = stuck_send
+        client._ws = mock_ws
+
+        with (
+            patch("backend.ha_client._SEND_TIMEOUT_S", 0.01),
+            pytest.raises(TimeoutError) as info,
+        ):
+            await client._send({"type": "call_service"})
+
+        assert str(info.value) == "Home Assistant did not accept the command within 0.01 s"
+        assert client._pending == {}
+
+    def test_default_timeouts(self):
+        from backend import ha_client
+
+        assert ha_client._SEND_TIMEOUT_S == 5.0
+        assert ha_client._RESULT_TIMEOUT_S == 10.0
+
     async def test_connect_cleanup_cancels_pending_futures(self):
         """Pending futures are resolved with an error when _connect exits."""
         client = HAClient("ws://ha.local", "tok")
