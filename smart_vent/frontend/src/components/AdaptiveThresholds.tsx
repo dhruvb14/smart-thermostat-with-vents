@@ -65,7 +65,8 @@ export default function AdaptiveThresholds({ data }: { data: RoomAdaptive }) {
         const rates = (["0", "1", "2"] as const).map((k) => c.open_rate_f_per_min[k]);
         if (rates.every((r) => r.value === null)) return { text: DASH, tag: "default" };
         const text = rates
-          .map((r) => (r.value === null ? DASH : String(toDisplayDelta(r.value))))
+          // Two decimals each, so 0.10 / 0.08 line up instead of 0.1 / 0.08.
+          .map((r) => (r.value === null ? DASH : toDisplayDelta(r.value).toFixed(2)))
           .join(" / ");
         return {
           text: `${text}${unitLabel}/min`,
@@ -123,18 +124,26 @@ export default function AdaptiveThresholds({ data }: { data: RoomAdaptive }) {
                   return (
                     <td key={t.key} data-label={t.title}>
                       <div style={{ display: "flex", alignItems: "center", gap: ".5rem" }}>
-                        <input
-                          className="form-control form-control-sm"
+                        {/* Text, not an <input>, so long values wrap on a phone
+                            instead of being cut off. */}
+                        <div
+                          className="form-control form-control-sm adaptive-value"
+                          role="textbox"
+                          aria-readonly="true"
                           aria-label={`${row.label} (${t.title.toLowerCase()})`}
-                          value={cell.text}
-                          disabled
-                          readOnly
-                        />
-                        {cell.tag && (
+                        >
+                          {cell.text}
+                        </div>
+                        {cell.tag ? (
                           <span
                             className={`badge ${cell.tag === "learned" ? "badge-green" : "badge-orange"}`}
                           >
                             {cell.tag}
+                          </span>
+                        ) : (
+                          // Keeps this row's value box as wide as the others.
+                          <span className="badge badge-placeholder" aria-hidden="true">
+                            default
                           </span>
                         )}
                       </div>

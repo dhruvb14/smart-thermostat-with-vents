@@ -203,10 +203,10 @@ describe("Rooms — thresholds in use (#808)", () => {
     expect(api.getRoomAdaptive).toHaveBeenCalledWith("room-1");
     expect(screen.queryByText("Loading the thresholds in use…")).toBeNull();
     const table = screen.getByTestId("adaptive-thresholds");
-    expect(within(table).getByLabelText("Status (heating)")).toHaveValue(
+    expect(within(table).getByLabelText("Status (heating)")).toHaveTextContent(
       "Learning: 4/7 days, 6/10 cycles"
     );
-    expect(within(table).getByLabelText("Status (cooling)")).toHaveValue("Adaptive");
+    expect(within(table).getByLabelText("Status (cooling)")).toHaveTextContent("Adaptive");
   });
 
   it("warns instead of showing made-up numbers when the fetch fails", async () => {

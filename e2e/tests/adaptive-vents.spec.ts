@@ -68,13 +68,13 @@ test("room settings — adaptive vent control on", async ({ page }) => {
 
   // Heating is still learning; cooling is adaptive with the learned numbers.
   const table = settings.getByTestId("adaptive-thresholds");
-  await expect(table.getByLabel("Status (heating)")).toHaveValue("Learning: 4/7 days, 6/10 cycles");
-  await expect(table.getByLabel("Status (cooling)")).toHaveValue("Adaptive");
-  await expect(table.getByLabel("Closes vent early by (now) (cooling)")).toHaveValue(
+  await expect(table.getByLabel("Status (heating)")).toHaveText("Learning: 4/7 days, 6/10 cycles");
+  await expect(table.getByLabel("Status (cooling)")).toHaveText("Adaptive");
+  await expect(table.getByLabel("Closes vent early by (now) (cooling)")).toHaveText(
     `${displayDelta(2.4)} (cap ${displayDelta(3)})`,
   );
-  await expect(table.getByLabel("Carry-over after close (cooling)")).toHaveValue(displayDelta(0.6));
-  await expect(table.getByLabel("Carry-over after close (heating)")).toHaveValue("—");
+  await expect(table.getByLabel("Carry-over after close (cooling)")).toHaveText(displayDelta(0.6));
+  await expect(table.getByLabel("Carry-over after close (heating)")).toHaveText("—");
   // Cooling is adaptive, so pre-cool is decided by adaptive vent control now.
   await expect(settings.getByTestId("room-ambient-adaptive-note")).toHaveText(
     "Adaptive vent control decides this for cooling now.",

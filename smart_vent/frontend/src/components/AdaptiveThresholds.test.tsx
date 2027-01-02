@@ -15,9 +15,9 @@ const renderIn = (unit: "F" | "C", data: RoomAdaptive) =>
 
 /** The input and tag of one row for one cycle type. */
 const cell = (label: string, type: "heating" | "cooling") => {
-  const input = screen.getByLabelText(`${label} (${type})`) as HTMLInputElement;
-  const tag = input.parentElement!.querySelector(".badge");
-  return { value: input.value, tag: tag?.textContent ?? null, input };
+  const input = screen.getByLabelText(`${label} (${type})`);
+  const tag = input.parentElement!.querySelector(".badge:not(.badge-placeholder)");
+  return { value: input.textContent, tag: tag?.textContent ?? null, input };
 };
 
 const mixed = roomAdaptive({
@@ -78,8 +78,15 @@ describe("AdaptiveThresholds (#808)", () => {
       value: "Left out if predicted to reach target",
       tag: "learned",
     });
-    // Read-only: every value is a disabled input.
-    expect(cell("Status", "cooling").input).toBeDisabled();
+    // Read-only: every value is read-only text.
+    expect(cell("Status", "cooling").input).toHaveAttribute("aria-readonly", "true");
+    // A row with no tag keeps an invisible placeholder so every value box has
+    // the same width.
+    const heatingStatus = cell("Status", "heating").input.parentElement!;
+    expect(heatingStatus.querySelector(".badge-placeholder")).toHaveAttribute(
+      "aria-hidden",
+      "true"
+    );
   });
 
   it("converts every amount and rate as a delta in °C (no 32° offset)", () => {
@@ -88,7 +95,7 @@ describe("AdaptiveThresholds (#808)", () => {
     expect(cell("Carry-over after close", "cooling").value).toBe("0.33°C");
     expect(cell("Leak with vent closed (per min)", "cooling").value).toBe("-0.03°C/min");
     expect(cell("Open rate (0 / 1 / 2+ others open)", "cooling").value).toBe(
-      "0.12 / 0.1 / 0.08°C/min"
+      "0.12 / 0.10 / 0.08°C/min"
     );
     // The outside reading is an absolute temperature, converted as one.
     expect(cell("Idle drift now (per hour, 7.2°C outside)", "cooling").value).toBe("-0.61°C/h");
@@ -126,11 +133,11 @@ describe("AdaptiveThresholds (#808)", () => {
     expect(cell("Closes vent early by (now)", "heating").value).toBe("— (cap 3°F)");
     expect(cell("Delay before room moves", "heating").value).toBe("6.3 min");
     expect(cell("Open rate (0 / 1 / 2+ others open)", "heating")).toMatchObject({
-      value: "0.2 / — / 0°F/min",
+      value: "0.20 / — / 0.00°F/min",
       tag: "learned",
     });
     expect(cell("Open rate (0 / 1 / 2+ others open)", "cooling")).toMatchObject({
-      value: "0 / 0 / 0°F/min",
+      value: "0.00 / 0.00 / 0.00°F/min",
       tag: "default",
     });
     expect(cell("Leak with vent closed (per min)", "cooling")).toMatchObject({

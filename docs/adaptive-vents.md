@@ -53,7 +53,14 @@ For a room that is adaptive for the running cycle type, each tick:
 5. **Minimum runtime.** If every room finishes before the thermostat's minimum runtime, rooms that closed early stay shut instead of being reopened to fill the time, **unless the [airflow floor](./safety.md#airflow-floor--dead-head-protection) needs them**; the floor always wins. Rooms are reopened for the floor in this order: first the one expected to finish furthest short of target, then the one with the smallest learned leak and carry-over.
 6. **No outside reading.** See [Without an outside sensor](#without-an-outside-sensor).
 
-Plenum writes these decisions (an early close with the amounts it used, a reopen before the cycle ends, a room left out, a room brought back) to the **Logs → Events** tab.
+Plenum writes these decisions to the **Logs → Events** tab, in °F:
+
+- "Closed back bedroom vent 1.8°F early (carry-over 0.6, leak 1.2)"
+- "Reopened back bedroom: would finish 0.7°F short of target"
+- "Left main bedroom out of this cycle: predicted to drift to target"
+- "Brought office back: drifting slower than predicted"
+
+In a cycle's vent timeline, an early close is a normal `closed_reached_target` event whose reason starts with `adaptive early close`. The end-of-cycle reopen is `reopened_adaptive_end_check`, and a bring-back is `opened_adaptive_bring_back`.
 
 ### An example
 

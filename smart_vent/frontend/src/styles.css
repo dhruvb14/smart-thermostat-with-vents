@@ -1141,6 +1141,19 @@ label:has(> input[type="radio"]:disabled) {
   padding: 0.3rem 0.6rem;
   font-size: 0.8rem;
 }
+/* A read-only value in the adaptive thresholds table (#808): looks like a
+   disabled field but wraps long text instead of cutting it off. */
+.adaptive-value {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  opacity: 0.6;
+  cursor: default;
+}
+.badge-placeholder {
+  visibility: hidden;
+}
 
 /* ── Table ── */
 .table-wrap {
