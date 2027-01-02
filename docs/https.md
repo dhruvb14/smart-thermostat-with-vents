@@ -75,6 +75,7 @@ Turning HTTPS **off** takes effect at once, with no trial.
 - **Sessions.** Over HTTPS the login cookie is marked `Secure`. See [Authentication](./auth.md).
 - **No HSTS.** Plenum does not send `Strict-Transport-Security`, even over HTTPS. A browser applies HSTS to the whole hostname, every port included, so it would then refuse plain HTTP to Home Assistant itself on that name (and the sidebar panel with it), and to Plenum after a rollback or **Turn off HTTPS**, for as long as the header said. If you want HSTS, set it on the reverse proxy or the Home Assistant address that owns the hostname.
 - **OIDC.** If you use single sign-on, set `plenum_external_url` to the `https://` address; the card warns while it still starts with `http://`.
+- **Reverse proxy.** If a proxy in front of Plenum rewrites `Host`, set `plenum_external_url` to the address you open Plenum at, even without single sign-on, so the live-update WebSocket is not refused. See [Behind a reverse proxy](./auth.md#behind-a-reverse-proxy).
 - **MCP clients** attach at `https://<host>:9099/mcp`. See [MCP server](./mcp.md).
 - **MCP tokens.** Changing the HTTPS setting through MCP needs a `destructive` token, like restart, because it restarts the MCP server itself.
 

@@ -11,4 +11,5 @@
 - ci: fix image name case and release skip after the repository rename ([#830](https://github.com/dhruvb14/Plenum/pull/830))
 - Warn when a leaky vent often overheats or overcools a room ([#831](https://github.com/dhruvb14/Plenum/pull/831))
 - Adaptive vent control: learn each room's drift and close vents early (off by default) ([#832](https://github.com/dhruvb14/Plenum/pull/832))
+- Accept plenum_external_url as a trusted Origin so live updates work behind a proxy ([#834](https://github.com/dhruvb14/Plenum/pull/834))
 - Log a reason when a vent command fails with a blank error ([#833](https://github.com/dhruvb14/Plenum/pull/833))
