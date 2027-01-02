@@ -29,7 +29,8 @@ Where each function is used (the design's "How it uses them"):
 
 1. Close early: ``early_close_margin`` + ``should_close_early``, with
    ``others_remaining`` giving the minutes the other open rooms still need.
-2. Correct live: ``live_rate`` and ``minutes_to_target``.
+2. Correct live: ``live_rate`` and ``minutes_to_target``. A room with no
+   positive learned open rate counts as not learned yet (Issue #836).
 3. Check before the cycle ends: ``expected_finish`` + ``end_check_short``.
 4. Skip or ride along: ``predict_reaches_target_alone``, and
    ``should_bring_back`` for a left-out room that isn't drifting as predicted.
