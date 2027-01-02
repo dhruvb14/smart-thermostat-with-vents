@@ -318,6 +318,10 @@ ROOM_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         "name",  # display label; addressing only (see the name-alias tree)
         "thermostat_entity_id",  # re-parenting a room is a structural edit
         "notes",  # free text, no control value
+        # Adaptive vent control (#808): changes how the engine closes vents
+        # and who joins a cycle, so it stays behind require_auth (REST/MCP
+        # and the UI), like the safety cluster below.
+        "adaptive_vent_enabled",
     }
 )
 
@@ -514,6 +518,10 @@ THERMOSTAT_EXCLUDED_FIELDS: frozenset[str] = frozenset(
         "welcome_home_enabled",
         "welcome_home_lead_min",
         "welcome_home_hours",
+        # Adaptive vent control master switch (#808): changes how the engine
+        # closes vents, so it stays behind require_auth like the cycle-safety
+        # fields above.
+        "adaptive_vent_enabled",
         # Fan purge / circulation (#779): the durations are exposed above; the
         # rest are install-time preferences about the house and its
         # thermostat (humidity limit and its sensor, idle interval, quiet

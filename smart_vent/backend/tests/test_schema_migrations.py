@@ -45,9 +45,11 @@ _DEADBAND_OVERRIDE_VERSION = 15  # "Add deadband_override to rooms (Issue #277)"
 # table, so it is genuinely applied — not adopted as baseline — when a
 # pre-versioning DB is upgraded. The pre-migration backup is named for this
 # highest pending version. Migration 16 (schedules) does not touch `rooms`, so
-# it stays baseline for the legacy fixture; migration 17 (Eco Mode) does.
+# it stays baseline for the legacy fixture; migration 17 (Eco Mode) does, and so
+# does migration 26 (adaptive vent control, Issue #808).
 _ECO_VERSION = 17  # "Eco Mode config, per-room overrides, ... (Issue #404)"
-_NEWEST_LEGACY_ROOMS_VERSION = _ECO_VERSION
+_ADAPTIVE_VENT_VERSION = 26  # "Add the adaptive vent control switches (Issue #808)"
+_NEWEST_LEGACY_ROOMS_VERSION = _ADAPTIVE_VENT_VERSION
 
 
 async def _fetch_migrations(conn: aiosqlite.Connection) -> dict[int, str]:
@@ -198,13 +200,15 @@ async def test_legacy_db_is_adopted_and_pending_migration_applied() -> None:
         # The Eco Mode migration's per-room columns arrived too (they add to the
         # pre-existing rooms table), so it was applied, not adopted as baseline.
         assert "eco_mode_enabled" in await _column_names(conn, "rooms")
+        # So did the adaptive vent control switch (#808).
+        assert "adaptive_vent_enabled" in await _column_names(conn, "rooms")
 
         recorded = await _fetch_migrations(conn)
         assert set(recorded) == {m.version for m in MIGRATIONS}
         # Already-present effects were stamped as baseline; the migrations that
         # add columns to the pre-existing rooms table (deadband override, Eco
-        # Mode) were actually applied, so they carry the plain description.
-        applied = {_DEADBAND_OVERRIDE_VERSION, _ECO_VERSION}
+        # Mode, adaptive vents) were actually applied, so they carry the plain description.
+        applied = {_DEADBAND_OVERRIDE_VERSION, _ECO_VERSION, _ADAPTIVE_VENT_VERSION}
         for version in applied:
             assert not recorded[version].endswith("(baseline)")
         baseline = {v for v, desc in recorded.items() if desc.endswith("(baseline)")}

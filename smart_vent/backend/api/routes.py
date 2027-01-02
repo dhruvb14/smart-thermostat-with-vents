@@ -424,6 +424,9 @@ _FAN_NULLABLE = frozenset({"fan_purge_max_humidity", *_FAN_QUIET_FIELDS, "fan_on
 FAN_ON_MODE_MAX_LEN = 64
 
 
+ADAPTIVE_VENT_NOT_BOOL = "adaptive_vent_enabled must be true or false"
+
+
 def _valid_hhmm(val: object) -> bool:
     """Exactly ``HH:MM`` on a 24-hour clock (the house-local wall clock)."""
     if not isinstance(val, str) or len(val) != 5 or val[2] != ":":
@@ -1165,6 +1168,10 @@ async def create_room(request: web.Request) -> web.Response:
     err, eco_updates = _validate_room_eco(body, unit)
     if err is not None:
         return err
+    # Adaptive vent control (Issue #808): a plain opt-in switch per room.
+    adaptive = body.get("adaptive_vent_enabled", False)
+    if not isinstance(adaptive, bool):
+        return error(ADAPTIVE_VENT_NOT_BOOL)
 
     room = Room.create(
         name=body["name"],
@@ -1175,6 +1182,7 @@ async def create_room(request: web.Request) -> web.Response:
         notes=body.get("notes", ""),
         temp_offset=temp_offset_f,
         deadband_override=deadband_override_f,
+        adaptive_vent_enabled=adaptive,
         **ambient_updates,
         **eco_updates,
     )
@@ -1280,12 +1288,15 @@ async def update_room(request: web.Request) -> web.Response:
     err, eco_updates = _validate_room_eco(body, unit)
     if err is not None:
         return err
+    if "adaptive_vent_enabled" in body and not isinstance(body["adaptive_vent_enabled"], bool):
+        return error(ADAPTIVE_VENT_NOT_BOOL)
     for field in (
         "name",
         "thermostat_entity_id",
         "include_thermostat_sensor",
         "presence_holdover_hours",
         "notes",
+        "adaptive_vent_enabled",
     ):
         if field in body:
             setattr(room, field, body[field])
@@ -2040,6 +2051,7 @@ async def create_thermostat(request: web.Request) -> web.Response:
         "fan_lockout_cooling_min_drop",
         "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
+        "adaptive_vent_enabled",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2125,6 +2137,11 @@ async def create_thermostat(request: web.Request) -> web.Response:
             elif field == "eco_mode_enabled":
                 # Eco Mode master toggle for this thermostat (Issue #404).
                 setattr(tc, field, bool(body[field]))
+            elif field == "adaptive_vent_enabled":
+                # Adaptive vent control master switch (Issue #808).
+                if not isinstance(body[field], bool):
+                    return error(ADAPTIVE_VENT_NOT_BOOL)
+                setattr(tc, field, body[field])
             elif field in _WELCOME_HOME_BOUNDS or field == "welcome_home_enabled":
                 # Welcome home before a vacation return (Issue #728).
                 err, welcome_val = _validate_welcome_home(field, body[field])
@@ -2262,6 +2279,7 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
         "fan_lockout_cooling_min_drop",
         "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
+        "adaptive_vent_enabled",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2341,6 +2359,11 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
             elif field == "eco_mode_enabled":
                 # Eco Mode master toggle for this thermostat (Issue #404).
                 setattr(tc, field, bool(body[field]))
+            elif field == "adaptive_vent_enabled":
+                # Adaptive vent control master switch (Issue #808).
+                if not isinstance(body[field], bool):
+                    return error(ADAPTIVE_VENT_NOT_BOOL)
+                setattr(tc, field, body[field])
             elif field in _WELCOME_HOME_BOUNDS or field == "welcome_home_enabled":
                 # Welcome home before a vacation return (Issue #728).
                 err, welcome_val = _validate_welcome_home(field, body[field])
