@@ -7,6 +7,7 @@ High-level guide to what Plenum does and how the pieces fit together. For instal
 - [Rooms & zones](./rooms-and-zones.md) — how rooms map to thermostats and what gets configured per room
 - [Cycle engine](./cycle-engine.md) — the HVAC cycle state machine: what runs every 60s tick
 - [Overflow conditioning](./overflow-conditioning.md) — where surplus air goes during the minimum-runtime hold
+- [Adaptive vent control](./adaptive-vents.md) — learn how each room heats, cools and drifts, close vents early so rooms settle on target (never more than 3°F early), and leave a near-target room out of a cycle when it will reach target by itself
 - [Vent control methods](./vent-control.md) — the four ways Plenum can drive a `cover.*` entity, and the leaky-vent warning
 - [Fan purge and air circulation](./fan-circulation.md) — run the HVAC fan, through the thermostat or a switch, after a cycle and when the air has sat still, without pushing any room out of its comfort band
 - [Thermostat settings](./thermostat-settings.md) — setpoint bounds, deadband and the room/schedule overrides that inherit from it, overshoot, timeouts, safety limits
