@@ -59,6 +59,17 @@ const mockRooms: api.Room[] = [
   },
 ];
 
+// The room page's leaky-vent check (#806): nothing to warn about by default.
+const NO_LEAKS: api.VentLeaks = {
+  room_id: "room-1",
+  window_days: 14,
+  min_events: 5,
+  min_rate: 0.25,
+  deadband_f: 0.5,
+  counting_since: null,
+  modes: [],
+};
+
 const mockSystem = {
   enabled: true,
   toggle: async () => {},
@@ -85,6 +96,7 @@ beforeEach(() => {
   vi.mocked(api.getEntityStates).mockResolvedValue({});
   vi.mocked(api.getHAEntities).mockResolvedValue([]);
   vi.mocked(api.getOverrides).mockResolvedValue([]);
+  vi.mocked(api.getVentLeaks).mockResolvedValue(NO_LEAKS);
 });
 
 describe("Rooms Page", () => {

@@ -38,6 +38,7 @@ import { Frozen } from "../ci";
 import EntityPicker from "../components/EntityPicker";
 import ConfirmDialog from "../components/ConfirmDialog";
 import HoldModal from "../components/HoldModal";
+import VentLeakWarning from "../components/VentLeakWarning";
 import { EcoWorkedExample } from "../components/EcoMode";
 import { ECO_NUMERIC_FIELDS, type EcoNumericKey } from "../eco";
 import { sanitizeRoomName } from "../roomNames";
@@ -1118,6 +1119,7 @@ function RoomConfigure({
       </div>
 
       {/* Warnings */}
+      <VentLeakWarning roomId={room.id} />
       {sensors.length === 0 && (
         <div
           className="card"

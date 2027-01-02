@@ -1,6 +1,6 @@
 # Plenum Beta — Changelog
 
-## 0.46.0-beta.1 — building toward v0.46.0
+## 0.46.0-beta.2 — building toward v0.46.0
 
 > ⚠️ **Beta channel.** Tracks the tip of `main` and may be unstable. For a
 > production install, use the **Plenum** (stable) add-on. Everything below is
@@ -9,3 +9,4 @@
 **Landed on beta since v0.45.0:**
 
 - ci: fix image name case and release skip after the repository rename ([#830](https://github.com/dhruvb14/Plenum/pull/830))
+- Warn when a leaky vent often overheats or overcools a room ([#831](https://github.com/dhruvb14/Plenum/pull/831))

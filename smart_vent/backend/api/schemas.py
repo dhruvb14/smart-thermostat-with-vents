@@ -456,6 +456,52 @@ class StaleRoomSchema(Schema):
     ignored_sensors = fields.List(fields.Nested(IgnoredSensorSchema))
 
 
+class VentLeakModeSchema(Schema):
+    """Leaky-vent counts for one cycle type (Issue #806). Temperatures in °F."""
+
+    mode = fields.Str(metadata={"description": "heating | cooling"})
+    closed_cycles = fields.Int(
+        metadata={"description": "Finished cycles in the window where this room's vent was closed"}
+    )
+    leak_cycles = fields.Int(
+        metadata={
+            "description": "Of those, cycles where the room went more than its deadband past "
+            "target (above in heating, below in cooling) while its vent was closed"
+        }
+    )
+    max_past_target_f = fields.Float(
+        allow_none=True,
+        metadata={"description": "Furthest past target in a leak cycle (°F delta), or null"},
+    )
+    warning = fields.Bool(
+        metadata={
+            "description": "True when leak_cycles >= min_events and >= min_rate of closed_cycles"
+        }
+    )
+
+
+class VentLeaksSchema(Schema):
+    """Leaky-vent warning for one room (Issue #806)."""
+
+    room_id = fields.Str()
+    window_days = fields.Int()
+    min_events = fields.Int()
+    min_rate = fields.Float()
+    deadband_f = fields.Float(
+        metadata={
+            "description": "The room's deadband (°F delta): its override, else the thermostat's"
+        }
+    )
+    counting_since = fields.Str(
+        allow_none=True,
+        metadata={
+            "description": "ISO-8601 UTC time the count was restarted (POST …/vent-leaks/reset), "
+            "while that is inside the window; null otherwise"
+        },
+    )
+    modes = fields.List(fields.Nested(VentLeakModeSchema))
+
+
 class SensorHealthSchema(Schema):
     stale_after_min = fields.Float()
     rooms = fields.List(fields.Nested(StaleRoomSchema))

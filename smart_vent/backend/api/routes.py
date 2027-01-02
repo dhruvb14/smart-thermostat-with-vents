@@ -24,7 +24,18 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from .. import auth, db, demo_seed, oidc, schedule_rules, scopes, session, tls, tz
+from .. import (
+    auth,
+    db,
+    demo_seed,
+    oidc,
+    schedule_rules,
+    scopes,
+    session,
+    tls,
+    tz,
+    vent_leaks,
+)
 from ..engine import room_manager
 from ..models import (
     VALID_CONTROL_METHODS,
@@ -1376,6 +1387,78 @@ async def list_vents(request: web.Request) -> web.Response:
     conn = await get_conn(request)
     vents = await db.get_room_vents(conn, request.match_info["room_id"])
     return json_response([v.__dict__ for v in vents])
+
+
+@docs(tags=["vents"], summary="Leaky-vent warning for a room (Issue #806)")
+@response_schema(schemas.VentLeaksSchema)
+@routes.get("/api/rooms/{room_id}/vent-leaks")
+async def get_vent_leaks(request: web.Request) -> web.Response:
+    """How often this room went past target with its vent closed (Issue #806).
+
+    For heating and cooling separately, over the last ``window_days`` days of
+    finished cycles: how many cycles closed this room's vent, how many of those
+    saw the room go more than its deadband past target while the vent was
+    closed, and whether that is often enough to warn. Plenum never ends or
+    slows a cycle for this; the warning is for the user to fix the cause.
+    """
+    conn = await get_conn(request)
+    room = await db.get_room(conn, request.match_info["room_id"])
+    if not room:
+        return error("Room not found", 404)
+    return json_response(await _vent_leaks_body(conn, room))
+
+
+@docs(tags=["vents"], summary="Restart a room's leaky-vent count (Issue #806)")
+@response_schema(schemas.VentLeaksSchema)
+@routes.post("/api/rooms/{room_id}/vent-leaks/reset")
+async def reset_vent_leaks(request: web.Request) -> web.Response:
+    """Start this room's leak count over from now (Issue #806).
+
+    For after the user fixes the cause (a vent seal, an open register): cycles
+    that started before now stop counting, so the warning clears at once and
+    the new count shows whether the fix worked. ``counting_since`` in the reply
+    says when the count restarted, until that is older than the window. Takes
+    no body; returns the same payload as the GET.
+    """
+    conn = await get_conn(request)
+    room = await db.get_room(conn, request.match_info["room_id"])
+    if not room:
+        return error("Room not found", 404)
+    await db.set_vent_leak_reset(conn, room.id, datetime.now(UTC))
+    return json_response(await _vent_leaks_body(conn, room))
+
+
+async def _vent_leaks_body(conn: Any, room: Room) -> dict[str, Any]:
+    """The ``VentLeaksSchema`` payload for *room* (Issue #806)."""
+    tc = await db.get_thermostat_config(conn, room.thermostat_entity_id)
+    band = room.deadband_override if room.deadband_override is not None else tc.deadband
+    since = datetime.now(UTC) - timedelta(days=vent_leaks.LEAK_WINDOW_DAYS)
+    reset_at = await db.get_vent_leak_reset(conn, room.id)
+    # A restart newer than the window start shortens the window; an older one
+    # no longer matters and is not reported.
+    counting_since = reset_at if reset_at is not None and reset_at > since else None
+    cycles = await db.get_room_leak_cycles(conn, room.id, counting_since or since)
+    modes = []
+    for mode in vent_leaks.MODES:
+        m = vent_leaks.summarize(cycles, mode, band, room.temp_offset)
+        modes.append(
+            {
+                "mode": m.mode,
+                "closed_cycles": m.closed_cycles,
+                "leak_cycles": m.leak_cycles,
+                "max_past_target_f": m.max_past_target,
+                "warning": m.warning,
+            }
+        )
+    return {
+        "room_id": room.id,
+        "window_days": vent_leaks.LEAK_WINDOW_DAYS,
+        "min_events": vent_leaks.LEAK_MIN_EVENTS,
+        "min_rate": vent_leaks.LEAK_MIN_RATE,
+        "deadband_f": band,
+        "counting_since": counting_since.isoformat() if counting_since else None,
+        "modes": modes,
+    }
 
 
 @docs(tags=["vents"], summary="Add a vent to a room")
