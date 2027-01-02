@@ -35,6 +35,9 @@ export interface Room {
   eco_heating_full_drift_temp: number | null;
   eco_heating_max_drift: number | null;
   eco_hysteresis_band: number | null;
+  // Adaptive vent control for this room (Issue #808). Off by default, and it
+  // does nothing unless the thermostat's own switch is on too.
+  adaptive_vent_enabled?: boolean;
   sensors?: RoomSensor[];
   vents?: RoomVent[];
   presence_sensors?: RoomPresenceSensor[];
@@ -170,6 +173,9 @@ export interface ThermostatConfig {
   fan_lockout_cooling_min_drop?: number;
   fan_lockout_cooling_trial_min?: number;
   fan_lockout_cooling_backoff_min?: number;
+  // Adaptive vent control master switch (Issue #808). Off by default; each
+  // room also needs its own switch. Optional: absent from an older backend.
+  adaptive_vent_enabled?: boolean;
   // Short-cycle protection. 0 = disabled for either guard.
   // min_cycle_runtime_min: hold a cycle open at least this long before completing.
   // min_cycle_offtime_min: wait at least this long after a cycle ends before starting a new one.
@@ -1318,6 +1324,45 @@ export interface VentLeaks {
 
 export const getVentLeaks = (roomId: string) =>
   api<VentLeaks>(`/api/rooms/${encodeURIComponent(roomId)}/vent-leaks`);
+
+// Adaptive vent control (Issue #808): what a room has learned and uses right
+// now, per cycle type. Read-only. Every temperature is °F and the amounts and
+// rates are DELTAS, so display them with `toDisplayDelta`, never `toDisplay`.
+// `value` is null where nothing is in use (the room still runs today's rules).
+export interface AdaptiveValue {
+  value: number | null;
+  source: "default" | "learned";
+}
+
+export interface AdaptiveCycleType {
+  status: "learning" | "adaptive";
+  days_used: number;
+  days_needed: number;
+  cycles_used: number;
+  cycles_needed: number;
+  delay_min: AdaptiveValue;
+  // Keyed by the number of OTHER open vents: "0", "1", "2" (two or more).
+  open_rate_f_per_min: Record<"0" | "1" | "2", AdaptiveValue>;
+  carry_over_f: AdaptiveValue;
+  leak_f_per_min: AdaptiveValue;
+  // Signed °F/h (positive = warming), at the current outside temperature.
+  idle_drift_f_per_hour: AdaptiveValue;
+  early_close_now_f: AdaptiveValue;
+  early_close_cap_f: number;
+}
+
+export interface RoomAdaptive {
+  room_id: string;
+  thermostat_enabled: boolean;
+  room_enabled: boolean;
+  outside_temp_f: number | null; // absolute °F
+  room_temp_f: number | null; // absolute °F, sensor-corrected
+  offset_warn_f: number;
+  cycle_types: { heat: AdaptiveCycleType; cool: AdaptiveCycleType };
+}
+
+export const getRoomAdaptive = (roomId: string) =>
+  api<RoomAdaptive>(`/api/rooms/${encodeURIComponent(roomId)}/adaptive`);
 
 // "I fixed it": start the room's leak count over from now. Returns the new counts.
 export const resetVentLeaks = (roomId: string) =>

@@ -36,6 +36,8 @@ from .. import (
     tz,
     vent_leaks,
 )
+from ..adaptive import constants as adaptive_constants
+from ..adaptive.thermal import CycleType, Fitted, RoomThermalModel
 from ..engine import room_manager
 from ..models import (
     VALID_CONTROL_METHODS,
@@ -422,6 +424,9 @@ FAN_LOCKOUT_MIN_DROP_BOUNDS_F = (0.1, 5.0)
 # null is a real value for these: no humidity limit, no quiet hours, auto-detect.
 _FAN_NULLABLE = frozenset({"fan_purge_max_humidity", *_FAN_QUIET_FIELDS, "fan_on_mode"})
 FAN_ON_MODE_MAX_LEN = 64
+
+
+ADAPTIVE_VENT_NOT_BOOL = "adaptive_vent_enabled must be true or false"
 
 
 def _valid_hhmm(val: object) -> bool:
@@ -1165,6 +1170,10 @@ async def create_room(request: web.Request) -> web.Response:
     err, eco_updates = _validate_room_eco(body, unit)
     if err is not None:
         return err
+    # Adaptive vent control (Issue #808): a plain opt-in switch per room.
+    adaptive = body.get("adaptive_vent_enabled", False)
+    if not isinstance(adaptive, bool):
+        return error(ADAPTIVE_VENT_NOT_BOOL)
 
     room = Room.create(
         name=body["name"],
@@ -1175,6 +1184,7 @@ async def create_room(request: web.Request) -> web.Response:
         notes=body.get("notes", ""),
         temp_offset=temp_offset_f,
         deadband_override=deadband_override_f,
+        adaptive_vent_enabled=adaptive,
         **ambient_updates,
         **eco_updates,
     )
@@ -1280,12 +1290,15 @@ async def update_room(request: web.Request) -> web.Response:
     err, eco_updates = _validate_room_eco(body, unit)
     if err is not None:
         return err
+    if "adaptive_vent_enabled" in body and not isinstance(body["adaptive_vent_enabled"], bool):
+        return error(ADAPTIVE_VENT_NOT_BOOL)
     for field in (
         "name",
         "thermostat_entity_id",
         "include_thermostat_sensor",
         "presence_holdover_hours",
         "notes",
+        "adaptive_vent_enabled",
     ):
         if field in body:
             setattr(room, field, body[field])
@@ -1459,6 +1472,123 @@ async def _vent_leaks_body(conn: Any, room: Room) -> dict[str, Any]:
         "counting_since": counting_since.isoformat() if counting_since else None,
         "modes": modes,
     }
+
+
+@docs(tags=["rooms"], summary="Adaptive vent control status for a room (Issue #808)")
+@response_schema(schemas.RoomAdaptiveSchema)
+@routes.get("/api/rooms/{room_id}/adaptive")
+async def get_room_adaptive(request: web.Request) -> web.Response:
+    """What adaptive vent control has learned for this room and uses right now.
+
+    For heating and cooling separately: whether the room is still learning
+    (with its progress toward 7 days and 10 cycles) or adaptive, and each value
+    in use with its source. While a cycle type is learning, the engine runs
+    today's rules, so its values are ``null`` with source ``default`` (the
+    early-close amount is ``0``: the vent closes at target). Fitted values are
+    evaluated at the current outside gap (outside − corrected room temperature)
+    when both readings exist, else at their median.
+
+    Read-only, and never converted: every temperature is °F (the amounts and
+    rates are °F deltas); the UI converts for display.
+    """
+    conn = await get_conn(request)
+    room = await db.get_room(conn, request.match_info["room_id"])
+    if not room:
+        return error("Room not found", 404)
+    tc = await db.get_thermostat_config(conn, room.thermostat_entity_id)
+    models = await db.get_room_thermal_models(conn, room.id)
+    outside = await _current_outside_temp(request, conn)
+    room_temp = _current_room_temp(request, room)
+    gap = outside - room_temp if outside is not None and room_temp is not None else None
+    cycle_types = {str(ct): _adaptive_cycle_type_body(models.get(ct), gap) for ct in CycleType}
+    # The early-close margin the engine is using for this room right now:
+    # only while a cycle of that type is running with the room adaptive in it.
+    engine = request.app["scheduler"].get_engine(room.thermostat_entity_id)
+    for ct in CycleType:
+        margin = engine.adaptive_margin(room.id, ct) if engine is not None else None
+        if margin is not None and cycle_types[str(ct)]["status"] == "adaptive":
+            cycle_types[str(ct)]["early_close_now_f"] = {"value": margin, "source": "learned"}
+    return json_response(
+        {
+            "room_id": room.id,
+            "thermostat_enabled": tc.adaptive_vent_enabled,
+            "room_enabled": room.adaptive_vent_enabled,
+            "outside_temp_f": outside,
+            "room_temp_f": room_temp,
+            "offset_warn_f": adaptive_constants.OFFSET_WARN_F,
+            "cycle_types": cycle_types,
+        }
+    )
+
+
+async def _current_outside_temp(request: web.Request, conn: Any) -> float | None:
+    """The configured outside sensor's reading in °F, or None if unset/unreadable."""
+    entity_id = await db.get_system_setting(conn, "outside_temperature_entity_id", "")
+    if not entity_id:
+        return None
+    value: float | None = request.app["ha"].get_numeric_state(entity_id)
+    return value
+
+
+def _current_room_temp(request: web.Request, room: Room) -> float | None:
+    """The room's sensor-corrected temperature (°F), as the engine sees it, or None.
+
+    Uses the thermostat engine's own average (fresh, plausible sensors only)
+    without triggering a fresh evaluation, plus the room's offset.
+    """
+    engine = request.app["scheduler"].get_engine(room.thermostat_entity_id)
+    if engine is None:
+        return None
+    avg: float | None = engine._get_avg_temp(room, refresh=False)
+    return None if avg is None else avg + room.temp_offset
+
+
+def _adaptive_cycle_type_body(model: RoomThermalModel | None, gap: float | None) -> dict[str, Any]:
+    """One cycle type's entry in ``RoomAdaptiveSchema`` (Issue #808)."""
+    ready = model is not None and model.ready
+
+    def default(value: float | None = None) -> dict[str, Any]:
+        return {"value": value, "source": "default"}
+
+    def fitted(f: Fitted) -> dict[str, Any]:
+        # A value the learner had no observations for is the zero default the
+        # engine falls back to, so say so rather than calling it learned.
+        if f.points > 0:
+            return {"value": f.value(gap), "source": "learned"}
+        return default(f.value(gap))
+
+    body: dict[str, Any] = {
+        "status": "adaptive" if ready else "learning",
+        "days_used": model.days_used if model else 0.0,
+        "days_needed": adaptive_constants.LEARN_MIN_DAYS,
+        "cycles_used": model.cycles_used if model else 0,
+        "cycles_needed": adaptive_constants.LEARN_MIN_CYCLES,
+        "early_close_cap_f": adaptive_constants.EARLY_CLOSE_CAP_F,
+    }
+    if model is None or not model.ready:
+        body.update(
+            delay_min=default(),
+            open_rate_f_per_min={str(b): default() for b in adaptive_constants.OTHER_VENT_BUCKETS},
+            carry_over_f=default(),
+            leak_f_per_min=default(),
+            idle_drift_f_per_hour=default(),
+            # Today's rules close the vent at target: nothing early.
+            early_close_now_f=default(0.0),
+        )
+        return body
+    body.update(
+        delay_min={"value": model.delay_min, "source": "learned"},
+        open_rate_f_per_min={
+            str(b): fitted(model.open_rate[b]) for b in adaptive_constants.OTHER_VENT_BUCKETS
+        },
+        carry_over_f=fitted(model.carry_over),
+        leak_f_per_min=fitted(model.leak),
+        idle_drift_f_per_hour=fitted(model.idle_drift),
+        # The live early-close amount: null here, filled in by
+        # get_room_adaptive from the engine while a cycle of this type runs.
+        early_close_now_f={"value": None, "source": "learned"},
+    )
+    return body
 
 
 @docs(tags=["vents"], summary="Add a vent to a room")
@@ -2040,6 +2170,7 @@ async def create_thermostat(request: web.Request) -> web.Response:
         "fan_lockout_cooling_min_drop",
         "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
+        "adaptive_vent_enabled",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2125,6 +2256,11 @@ async def create_thermostat(request: web.Request) -> web.Response:
             elif field == "eco_mode_enabled":
                 # Eco Mode master toggle for this thermostat (Issue #404).
                 setattr(tc, field, bool(body[field]))
+            elif field == "adaptive_vent_enabled":
+                # Adaptive vent control master switch (Issue #808).
+                if not isinstance(body[field], bool):
+                    return error(ADAPTIVE_VENT_NOT_BOOL)
+                setattr(tc, field, body[field])
             elif field in _WELCOME_HOME_BOUNDS or field == "welcome_home_enabled":
                 # Welcome home before a vacation return (Issue #728).
                 err, welcome_val = _validate_welcome_home(field, body[field])
@@ -2262,6 +2398,7 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
         "fan_lockout_cooling_min_drop",
         "fan_lockout_cooling_trial_min",
         "fan_lockout_cooling_backoff_min",
+        "adaptive_vent_enabled",
         "min_cycle_runtime_min",
         "min_cycle_offtime_min",
         "cooling_lockout_below_f",
@@ -2341,6 +2478,11 @@ async def upsert_thermostat(request: web.Request) -> web.Response:
             elif field == "eco_mode_enabled":
                 # Eco Mode master toggle for this thermostat (Issue #404).
                 setattr(tc, field, bool(body[field]))
+            elif field == "adaptive_vent_enabled":
+                # Adaptive vent control master switch (Issue #808).
+                if not isinstance(body[field], bool):
+                    return error(ADAPTIVE_VENT_NOT_BOOL)
+                setattr(tc, field, body[field])
             elif field in _WELCOME_HOME_BOUNDS or field == "welcome_home_enabled":
                 # Welcome home before a vacation return (Issue #728).
                 err, welcome_val = _validate_welcome_home(field, body[field])

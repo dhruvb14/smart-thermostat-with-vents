@@ -43,6 +43,8 @@ How it is counted, over the last **14 days** of finished cycles:
 
 The thresholds are fixed for now. Only readings taken while the cycle runs are counted, so a room that keeps drifting after the cycle ends may leak more than the count shows. The same numbers are available from `GET /api/rooms/{room_id}/vent-leaks` and its MCP tool.
 
+The warning points at the hardware. To have Plenum allow for a leak it cannot fix, turn on [adaptive vent control](./adaptive-vents.md): it learns each room's leak and carry-over and closes the vent early by that much (never more than 3°F).
+
 ## What happens on failure
 
 If a single vent fails to open or close, Plenum logs the error with the entity ID and control method and moves on. A misconfigured method on one vent does not abort the cycle or affect other vents in the room.

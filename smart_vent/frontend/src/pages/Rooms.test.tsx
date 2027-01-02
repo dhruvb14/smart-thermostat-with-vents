@@ -4,6 +4,7 @@ import { ecoThermostatDefaults, ecoRoomDefaults, makeHold } from "../testFixture
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import Rooms from "./Rooms";
 import * as api from "../api";
+import { roomAdaptive } from "../adaptiveTestFixtures";
 import { SystemContext, UnitContext, buildUnitContext } from "../contexts";
 
 vi.mock("../api");
@@ -96,6 +97,8 @@ beforeEach(() => {
   vi.mocked(api.getEntityStates).mockResolvedValue({});
   vi.mocked(api.getHAEntities).mockResolvedValue([]);
   vi.mocked(api.getOverrides).mockResolvedValue([]);
+  // The room form's adaptive thresholds (#808): nothing learned yet by default.
+  vi.mocked(api.getRoomAdaptive).mockResolvedValue(roomAdaptive());
   vi.mocked(api.getVentLeaks).mockResolvedValue(NO_LEAKS);
 });
 

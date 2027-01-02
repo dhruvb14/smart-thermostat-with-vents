@@ -12,6 +12,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, within, act } from "@testing-library/react";
 import Rooms from "./Rooms";
 import * as api from "../api";
+import { roomAdaptive } from "../adaptiveTestFixtures";
 import { SystemContext, UnitContext, buildUnitContext } from "../contexts";
 import { ecoThermostatDefaults, ecoRoomDefaults } from "../testFixtures";
 
@@ -113,6 +114,8 @@ beforeEach(() => {
   vi.mocked(api.getHAEntities).mockResolvedValue([]);
   vi.mocked(api.getOverrides).mockResolvedValue([]);
   vi.mocked(api.getSensorHealth).mockResolvedValue({ stale_after_min: 30, rooms: [] });
+  // The room form's adaptive thresholds (#808): nothing learned yet by default.
+  vi.mocked(api.getRoomAdaptive).mockResolvedValue(roomAdaptive());
   vi.mocked(api.getVentLeaks).mockResolvedValue({
     room_id: "room-1",
     window_days: 14,
